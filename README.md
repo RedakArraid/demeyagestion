@@ -46,8 +46,12 @@ Alternative sans Docker : Python 3.12, environnement virtuel, `pip install -r re
 4. Générez les échéances avec `python manage.py generer_cotisations --year 2026` (préfixez par `docker compose run --rm web` avec Docker).
 5. Les membres déclarent les paiements/dons, le trésorier contrôle les fonds reçus puis valide. L'affectation des cotisations suit les échéances les plus anciennes. Les reçus ne sont pas fiscaux.
 6. Renseignez les références des décisions collectives pour les aides/prêts ; versements et remboursements sont saisis après exécution réelle, jamais déclenchés automatiquement.
-7. Publiez les activités et leurs photos seulement après vérification des autorisations.
+7. Publiez les activités et leurs photos seulement après vérification des autorisations. Une activité peut porter un appel aux dons, un objectif, une URL de collecte et un montant net confirmé. Les dons ciblés sont comptabilisés après validation du trésorier.
 8. Consultez le tableau de bord, les rapports PDF mensuels/annuels et les journaux CSV/XLSX. Les écritures ne sont pas modifiables depuis l'administration, et seules les corrections ordinaires sont contrepassables par l'interface.
+
+9. Les déclarations d’événements familiaux sont distinctes des demandes d’aide et visibles uniquement pour le membre concerné et les responsables administratifs autorisés. Les membres peuvent télécharger leur attestation d’adhésion.
+10. Le budget prévisionnel se saisit par exercice et catégorie avec référence de décision ; son PDF compare les montants votés aux mouvements de trésorerie nets.
+11. Pour rendre un document visible dans le site public, téléversez uniquement une version publique expurgée et activez les deux indicateurs de vérification et de publication. Les documents originaux restent privés.
 
 ## Tests
 
@@ -62,5 +66,6 @@ python manage.py test
 - [Spécifications, limites et règles à confirmer](docs/REGLES.md)
 - [Import du classeur historique](docs/IMPORT.md)
 - [Déploiement et sécurité](docs/DEPLOIEMENT.md)
+- [Recette avant production](docs/RECETTE.md)
 
 Les documents privés fournis ne sont pas inclus dans le dépôt. L'application n'est pas hébergée par GitHub et ne réalise ni virements bancaires, ni encaissements en ligne, ni signatures électroniques.
