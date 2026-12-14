@@ -1,3 +1,4 @@
+from decimal import Decimal
 from django import forms
 from django.utils import timezone
 from .models import Admission, Payment, Aid, Loan, StatusChange, MemberType, Member, BankLine, LedgerEntry
@@ -64,7 +65,7 @@ class ReconcileForm(forms.Form):
         self.fields["entry"].queryset=LedgerEntry.objects.filter(bankline__isnull=True).order_by("-date")
 
 class RepayForm(forms.Form):
-    amount=forms.DecimalField(label="Montant (€)",min_value=0.01,max_digits=11,decimal_places=2)
+    amount=forms.DecimalField(label="Montant (€)",min_value=Decimal('0.01'),max_digits=11,decimal_places=2)
     date=forms.DateField(initial=timezone.localdate,widget=forms.DateInput(attrs={"type":"date"},format="%Y-%m-%d"))
     label=forms.CharField(label="Référence / libellé",max_length=250)
 

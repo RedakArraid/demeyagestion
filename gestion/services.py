@@ -35,6 +35,7 @@ def policy_for(year):
         raise ValidationError(f"Paramétrez et validez l'exercice {year} avant toute opération.")
 
 def open_year(day):
+    policy_for(day.year)
     if FiscalClose.objects.filter(year=day.year).exists():
         raise ValidationError("Exercice clôturé.")
     if day > timezone.localdate():
@@ -172,7 +173,10 @@ def aid_eligibility(aid):
     reasons = []
     if not member.active or member_kind_at(member,as_of) != MemberType.ACTIVE:
         reasons.append("Membre non actif à la date de demande.")
-    if total_due(member,as_of) > ZERO:
+    def unpaid_at(due):
+        paid=due.allocations.filter(payment__date__lte=as_of,payment__state="validated").aggregate(s=Sum("amount"))["s"] or ZERO
+        return max(ZERO,due.amount-paid)
+    if any(unpaid_at(d)>ZERO for d in member.dues.filter(deadline__lte=as_of)):
         reasons.append("Cotisations échues impayées.")
     # Absence de données ne signifie pas absence de dettes.
     cursor = member.joined.replace(day=1)
@@ -187,7 +191,7 @@ def aid_eligibility(aid):
         cursor = add_months(cursor,1)
     last_change = member.changes.filter(decision="approved",target=MemberType.ACTIVE,effective__lte=as_of).order_by("-effective").first()
     annual = list(member.dues.filter(kind="monthly",period__year=as_of.year))
-    annual_paid = len(annual) == 12 and all(d.outstanding == ZERO for d in annual)
+    annual_paid = len(annual) == 12 and all(unpaid_at(d) == ZERO for d in annual)
     delay = (3 if member.initial_kind == MemberType.ACTIVE else 6) if last_change else (3 if annual_paid else 6)
     start = last_change.effective if last_change else member.joined
     if as_of < add_months(start,delay):
@@ -196,7 +200,7 @@ def aid_eligibility(aid):
         for i in range(delay):
             month = add_months(start.replace(day=1),i)
             due = member.dues.filter(kind="monthly",period=month).first()
-            if not due or due.outstanding > ZERO:
+            if not due or unpaid_at(due) > ZERO:
                 reasons.append("Mois de cotisation active complète non justifiés.")
                 break
     prior = member.aids.filter(date__year=as_of.year,state__in=["approved","paid"]).exclude(pk=aid.pk).aggregate(s=Sum("approved_amount"))["s"] or ZERO
@@ -347,7 +351,7 @@ def approve_admission(pk, actor):
 def reverse_entry(pk, actor, reason):
     require(actor,FINANCE)
     original=LedgerEntry.objects.select_for_update().get(pk=pk)
-    if original.category in ("dues","aid","loan_in","loan_out","reversal") or LedgerEntry.objects.filter(reverses=original).exists():
+    if original.payment_id or original.category in ("dues","aid","loan_in","loan_out","reversal") or LedgerEntry.objects.filter(reverses=original).exists():
         raise ValidationError("Correction métier spécifique nécessaire ou écriture déjà contrepassée.")
     today=timezone.localdate()
     open_year(today)

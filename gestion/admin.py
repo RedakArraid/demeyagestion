@@ -290,7 +290,7 @@ class LedgerAdmin(RoleAdmin):
         return format_html('<a href="{}">Télécharger</a>',reverse("private_download",args=["entry",obj.pk])) if obj.pk and obj.proof else "—"
     @admin.display(description="Correction")
     def correction(self,obj):
-        return format_html('<a href="{}">Contrepasser</a>',reverse("reverse",args=[obj.pk])) if obj.pk and obj.category not in {"dues","aid","loan_in","loan_out","reversal"} else "—"
+        return format_html('<a href="{}">Contrepasser</a>',reverse("reverse",args=[obj.pk])) if obj.pk and not obj.payment_id and obj.category not in {"dues","aid","loan_in","loan_out","reversal"} else "—"
 
 @admin.register(BankLine,site=site)
 class BankAdmin(RoleAdmin):
@@ -369,7 +369,18 @@ class AuditAdmin(ReadOnlyAdmin):
     list_filter=("action","object_type")
 
 @admin.register(FiscalClose,site=site)
+class CloseForm(ModelForm):
+    class Meta:
+        model=FiscalClose
+        fields=["year","reference"]
+    def clean_year(self):
+        year=self.cleaned_data["year"]
+        if year >= timezone.localdate().year or not Policy.objects.filter(year=year).exists():
+            raise ValidationError("Exercice achevé et paramétré requis.")
+        return year
+
 class CloseAdmin(RoleAdmin):
+    form=CloseForm
     view_roles=FINANCE
     readonly_fields=("actor","date")
     list_display=("year","date","actor","reference")

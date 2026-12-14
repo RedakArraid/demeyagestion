@@ -3,7 +3,7 @@ from decimal import Decimal
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator, MaxValueValidator
-from django.db import models
+from django.db import models, transaction
 from django.utils import timezone
 from .validators import private_file
 
@@ -240,8 +240,13 @@ class LedgerEntry(models.Model):
     def save(self, *args, **kwargs):
         if self.pk:
             raise ValidationError("Écriture validée : correction par contrepassation.")
-        self.full_clean()
-        return super().save(*args, **kwargs)
+        with transaction.atomic():
+            if not Policy.objects.select_for_update().filter(year=self.date.year).first():
+                raise ValidationError("Politique annuelle manquante.")
+            if self.date > timezone.localdate() or FiscalClose.objects.filter(year=self.date.year).exists():
+                raise ValidationError("Date future ou exercice clôturé.")
+            self.full_clean()
+            return super().save(*args, **kwargs)
     def delete(self, *args, **kwargs):
         raise ValidationError("Écriture financière non supprimable.")
     def __str__(self):
@@ -332,5 +337,13 @@ class FiscalClose(models.Model):
     date = models.DateTimeField(auto_now_add=True)
     actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
     reference = models.CharField(max_length=250)
+    def save(self,*args,**kwargs):
+        if self.pk or self.year >= timezone.localdate().year or not self.reference.strip():
+            raise ValidationError("Clôture immuable, exercice achevé et décision obligatoire.")
+        with transaction.atomic():
+            if not Policy.objects.select_for_update().filter(year=self.year).first():
+                raise ValidationError("Politique annuelle manquante.")
+            self.full_clean()
+            return super().save(*args,**kwargs)
     def __str__(self):
         return f"Clôture {self.year}"
