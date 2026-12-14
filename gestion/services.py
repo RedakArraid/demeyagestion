@@ -1,0 +1,339 @@
+from calendar import monthrange
+from datetime import date
+from decimal import Decimal
+from django.core.exceptions import ValidationError, PermissionDenied
+from django.db import transaction
+from django.db.models import Sum
+from django.utils import timezone
+from .models import (Member, MemberType, Admission, Policy, StatusChange, Due, Payment,
+    Allocation, Aid, Loan, LedgerEntry, BankLine, Audit, Notification, FiscalClose, ZERO)
+from .permissions import can, FINANCE, ADMINISTRATION, PRESIDENT
+
+AID_LIMITS = {"marriage":Decimal("100"),"birth":Decimal("50"),"death":Decimal("200"),
+              "hardship":Decimal("150"),"emergency":Decimal("100")}
+
+def add_months(day, n):
+    total = day.year * 12 + day.month - 1 + n
+    year, m = divmod(total, 12)
+    return date(year, m + 1, min(day.day, monthrange(year, m+1)[1]))
+
+def audit(actor, action, obj, **details):
+    return Audit.objects.create(actor=actor, action=action, object_type=obj._meta.label,
+        object_id=str(obj.pk), details=details)
+
+def notify(member, key, message):
+    return Notification.objects.get_or_create(key=key, defaults={"member":member,"message":message})
+
+def require(actor, permissions):
+    if not can(actor, permissions):
+        raise PermissionDenied
+
+def policy_for(year):
+    try:
+        return Policy.objects.get(year=year)
+    except Policy.DoesNotExist:
+        raise ValidationError(f"Paramétrez et validez l'exercice {year} avant toute opération.")
+
+def open_year(day):
+    if FiscalClose.objects.filter(year=day.year).exists():
+        raise ValidationError("Exercice clôturé.")
+    if day > timezone.localdate():
+        raise ValidationError("Date future interdite pour une opération financière.")
+
+def balance(entries=None):
+    if entries is None:
+        entries = LedgerEntry.objects.all()
+    groups = {r["direction"]:r["total"] for r in entries.values("direction").annotate(total=Sum("amount"))}
+    return groups.get("in",ZERO) - groups.get("out",ZERO)
+
+def total_due(member, as_of=None):
+    qs = member.dues.all()
+    if as_of:
+        qs = qs.filter(deadline__lte=as_of)
+    return sum((d.outstanding for d in qs.prefetch_related("allocations")), ZERO)
+
+def member_kind_at(member, day):
+    if day < member.joined or (member.left_on and day >= member.left_on):
+        return None
+    change = member.changes.filter(decision="approved",effective__lte=day).order_by("-effective","-pk").first()
+    return change.target if change else member.initial_kind
+
+@transaction.atomic
+def generate_dues(member, year):
+    member = Member.objects.select_for_update().get(pk=member.pk)
+    p = policy_for(year)
+    if FiscalClose.objects.filter(year=year).exists():
+        raise ValidationError("Exercice clôturé.")
+    count = 0
+    if member.joined.year == year and member.initial_kind in (MemberType.ACTIVE, MemberType.VOLUNTEER) and p.admission_fee:
+        _, created = Due.objects.get_or_create(member=member, period=member.joined.replace(day=1),
+            kind="admission",defaults={"amount":p.admission_fee,"deadline":member.joined})
+        count += int(created)
+    for month in range(1,13):
+        first = date(year,month,1)
+        last = date(year,month,monthrange(year,month)[1])
+        start = max(first,member.joined)
+        end = min(last,member.left_on) if member.left_on else last
+        if start > end:
+            continue
+        # A month containing at least one active day is due in full (rule to validate).
+        active_day = None
+        for day in range(start.day, end.day+1):
+            candidate = date(year,month,day)
+            if member_kind_at(member,candidate) == MemberType.ACTIVE:
+                active_day = candidate
+                break
+        if active_day is None:
+            continue
+        _, created = Due.objects.get_or_create(member=member,period=first,kind="monthly",
+            defaults={"amount":p.monthly,"deadline":max(date(year,month,15),active_day)})
+        count += int(created)
+    return count
+
+@transaction.atomic
+def validate_payment(pk, actor):
+    require(actor, FINANCE)
+    payment = Payment.objects.select_for_update().get(pk=pk)
+    member = Member.objects.select_for_update().get(pk=payment.member_id)
+    if payment.state != "pending":
+        raise ValidationError("Seuls les paiements en attente peuvent être validés.")
+    open_year(payment.date)
+    payment.full_clean()
+    if LedgerEntry.objects.filter(payment=payment).exists():
+        raise ValidationError("Paiement déjà comptabilisé.")
+    if payment.reference and Payment.objects.filter(member=member,reference=payment.reference,state="validated").exists():
+        raise ValidationError("Référence déjà utilisée pour ce membre.")
+    dues = list(Due.objects.select_for_update().filter(member=member).order_by("deadline","kind","pk"))
+    outstanding = sum((d.outstanding for d in dues),ZERO)
+    if payment.amount > outstanding:
+        raise ValidationError("Montant supérieur aux échéances ouvertes : générez les échéances ou vérifiez l'affectation.")
+    remaining = payment.amount
+    for due in dues:
+        if remaining <= ZERO:
+            break
+        applied = min(remaining,due.outstanding)
+        if applied:
+            Allocation.objects.create(payment=payment,due=due,amount=applied)
+            remaining -= applied
+    if remaining:
+        raise ValidationError("Affectation incomplète.")
+    entry = LedgerEntry.objects.create(date=payment.date,direction="in",category="dues",
+        amount=payment.amount,label="Cotisations / adhésion",member=member,payment=payment,recorded_by=actor)
+    payment.state = "validated"
+    payment.reviewed_by = actor
+    payment.reviewed_at = timezone.now()
+    payment.save(update_fields=["state","reviewed_by","reviewed_at"])
+    audit(actor,"payment.validated",payment,entry=entry.pk)
+    notify(member,f"payment-{pk}-validated",f"Votre paiement de {payment.amount} € a été validé.")
+    return entry
+
+@transaction.atomic
+def refuse_payment(pk, actor):
+    require(actor, FINANCE)
+    p = Payment.objects.select_for_update().get(pk=pk)
+    if p.state != "pending":
+        raise ValidationError("Paiement déjà traité.")
+    p.state = "refused"
+    p.reviewed_by = actor
+    p.reviewed_at = timezone.now()
+    p.save(update_fields=["state","reviewed_by","reviewed_at"])
+    audit(actor,"payment.refused",p)
+    notify(p.member,f"payment-{pk}-refused","Votre déclaration de paiement n'a pas été validée. Contactez le trésorier.")
+
+@transaction.atomic
+def reconcile(line_id, entry_id, actor):
+    require(actor,FINANCE)
+    line = BankLine.objects.select_for_update().get(pk=line_id)
+    entry = LedgerEntry.objects.select_for_update().get(pk=entry_id)
+    if line.entry_id or BankLine.objects.filter(entry=entry).exists():
+        raise ValidationError("Opération déjà rapprochée.")
+    if line.amount != (entry.amount if entry.direction=="in" else -entry.amount):
+        raise ValidationError("Les montants signés ne correspondent pas.")
+    line.entry = entry
+    line.reconciled_at = timezone.now()
+    line.reconciled_by = actor
+    line.save(update_fields=["entry","reconciled_at","reconciled_by"])
+    audit(actor,"bank.reconciled",line,entry=entry.pk)
+    return line
+
+def aid_eligibility(aid):
+    member = aid.member
+    as_of = aid.date
+    p = policy_for(as_of.year)
+    reasons = []
+    if not member.active or member_kind_at(member,as_of) != MemberType.ACTIVE:
+        reasons.append("Membre non actif à la date de demande.")
+    if total_due(member,as_of) > ZERO:
+        reasons.append("Cotisations échues impayées.")
+    last_change = member.changes.filter(decision="approved",target=MemberType.ACTIVE,effective__lte=as_of).order_by("-effective").first()
+    annual = list(member.dues.filter(kind="monthly",period__year=as_of.year))
+    annual_paid = len(annual) == 12 and all(d.outstanding == ZERO for d in annual)
+    delay = (3 if member.initial_kind == MemberType.ACTIVE else 6) if last_change else (3 if annual_paid else 6)
+    start = last_change.effective if last_change else member.joined
+    if as_of < add_months(start,delay):
+        reasons.append(f"Délai de carence de {delay} mois non atteint.")
+    elif last_change:
+        for i in range(delay):
+            month = add_months(start.replace(day=1),i)
+            due = member.dues.filter(kind="monthly",period=month).first()
+            if not due or due.outstanding > ZERO:
+                reasons.append("Mois de cotisation active complète non justifiés.")
+                break
+    prior = member.aids.filter(date__year=as_of.year,state__in=["approved","paid"]).exclude(pk=aid.pk).aggregate(s=Sum("approved_amount"))["s"] or ZERO
+    maximum = max(ZERO,min(AID_LIMITS[aid.kind],p.annual_aid_cap-prior))
+    return reasons, maximum
+
+@transaction.atomic
+def approve_aid(pk, actor):
+    require(actor,{PRESIDENT})
+    aid = Aid.objects.select_for_update().get(pk=pk)
+    Member.objects.select_for_update().get(pk=aid.member_id)
+    if aid.state != "pending" or not aid.decision_reference.strip() or aid.approved_amount <= ZERO:
+        raise ValidationError("Demande en attente, montant et référence du vote obligatoires.")
+    if aid.approved_amount > aid.amount_requested:
+        raise ValidationError("Le montant approuvé dépasse la demande.")
+    reasons, maximum = aid_eligibility(aid)
+    hard = [r for r in reasons if not r.startswith("Délai de carence")]
+    if hard or (reasons and not (aid.exceptional and aid.kind == "emergency")):
+        raise ValidationError(reasons)
+    if aid.approved_amount > maximum and not aid.exceptional:
+        raise ValidationError(f"Plafond standard disponible : {maximum} €.")
+    aid.state = "approved"
+    aid.save(update_fields=["state"])
+    audit(actor,"aid.approved",aid,reference=aid.decision_reference)
+    notify(aid.member,f"aid-{pk}-approved","Votre demande d'aide a été approuvée.")
+    return aid
+
+@transaction.atomic
+def disburse_aid(pk, actor):
+    require(actor,FINANCE)
+    aid = Aid.objects.select_for_update().get(pk=pk)
+    if aid.state != "approved":
+        raise ValidationError("Approbation préalable obligatoire.")
+    today = timezone.localdate()
+    open_year(today)
+    p = Policy.objects.select_for_update().get(pk=policy_for(today.year).pk)
+    if balance() - aid.approved_amount < p.reserve_floor:
+        raise ValidationError("Fonds disponibles insuffisants selon le seuil de réserve.")
+    entry = LedgerEntry.objects.create(date=today,direction="out",category="aid",amount=aid.approved_amount,
+        label="Aide solidaire",member=aid.member,aid=aid,recorded_by=actor)
+    aid.state = "paid"
+    aid.save(update_fields=["state"])
+    audit(actor,"aid.paid",aid,entry=entry.pk)
+    notify(aid.member,f"aid-{pk}-paid","Le versement de votre aide a été enregistré.")
+    return entry
+
+@transaction.atomic
+def approve_loan(pk, actor):
+    require(actor,{PRESIDENT})
+    loan = Loan.objects.select_for_update().get(pk=pk)
+    if loan.state != "pending" or not loan.member.active or loan.approved_amount <= ZERO or loan.approved_amount > loan.requested or not loan.decision_reference.strip() or not loan.agreement:
+        raise ValidationError("Décision, montant dans la limite de la demande, adhésion en cours et convention requis.")
+    if loan.installments.aggregate(s=Sum("amount"))["s"] != loan.approved_amount:
+        raise ValidationError("L'échéancier doit couvrir exactement le capital approuvé.")
+    loan.state="approved"
+    loan.save(update_fields=["state"])
+    audit(actor,"loan.approved",loan,reference=loan.decision_reference)
+    notify(loan.member,f"loan-{pk}-approved","Votre demande de prêt a été approuvée.")
+    return loan
+
+@transaction.atomic
+def disburse_loan(pk, actor):
+    require(actor,FINANCE)
+    loan = Loan.objects.select_for_update().get(pk=pk)
+    if loan.state != "approved":
+        raise ValidationError("Approbation préalable obligatoire.")
+    today = timezone.localdate()
+    open_year(today)
+    p = Policy.objects.select_for_update().get(pk=policy_for(today.year).pk)
+    if balance()-loan.approved_amount < p.reserve_floor:
+        raise ValidationError("Fonds disponibles insuffisants.")
+    entry = LedgerEntry.objects.create(date=today,direction="out",category="loan_out",amount=loan.approved_amount,
+        label="Prêt accordé",member=loan.member,loan=loan,recorded_by=actor)
+    loan.state="paid"
+    loan.save(update_fields=["state"])
+    audit(actor,"loan.paid",loan,entry=entry.pk)
+    return entry
+
+@transaction.atomic
+def repay_loan(pk, amount, day, label, actor):
+    require(actor,FINANCE)
+    loan = Loan.objects.select_for_update().get(pk=pk)
+    open_year(day)
+    if loan.state != "paid" or not ZERO < amount <= loan.outstanding:
+        raise ValidationError("Montant incompatible avec le capital restant.")
+    entry = LedgerEntry.objects.create(date=day,direction="in",category="loan_in",amount=amount,
+        label=label,loan=loan,member=loan.member,recorded_by=actor)
+    if loan.outstanding == ZERO:
+        loan.state="closed"
+        loan.save(update_fields=["state"])
+    audit(actor,"loan.repaid",loan,entry=entry.pk)
+    return entry
+
+@transaction.atomic
+def approve_status(pk, actor):
+    require(actor,{PRESIDENT})
+    change = StatusChange.objects.select_for_update().get(pk=pk)
+    member = Member.objects.select_for_update().get(pk=change.member_id)
+    today = timezone.localdate()
+    if change.decision != "pending" or not member.active or not change.decision_reference.strip():
+        raise ValidationError("Décision du bureau requise.")
+    if change.previous != member.kind or {change.previous,change.target} != {MemberType.ACTIVE,MemberType.VOLUNTEER}:
+        raise ValidationError("Parcours de changement incompatible.")
+    history = member.changes.filter(decision="approved")
+    if change.target == MemberType.ACTIVE:
+        if total_due(member,today)>ZERO:
+            raise ValidationError("Régularisez les cotisations échues.")
+        if history.filter(target=MemberType.ACTIVE).exists() and today < add_months(member.status_since,24):
+            raise ValidationError("Délai de stabilité de deux ans non atteint.")
+    if change.target == MemberType.VOLUNTEER:
+        # Des échéances futures déjà réglées nécessitent une décision de régularisation manuelle.
+        future = member.dues.filter(kind="monthly",period__gt=today.replace(day=1))
+        if any(d.paid for d in future):
+            raise ValidationError("Des cotisations futures sont déjà réglées : régularisation nécessaire.")
+        future.delete()
+    change.effective=today
+    change.decision="approved"
+    change.save(update_fields=["effective","decision"])
+    member.kind=change.target
+    member.status_since=today
+    member.save(update_fields=["kind","status_since"])
+    audit(actor,"member.status_changed",change,reference=change.decision_reference)
+    notify(member,f"status-{pk}-approved","Votre changement de statut a été enregistré.")
+    return change
+
+@transaction.atomic
+def approve_admission(pk, actor):
+    require(actor,ADMINISTRATION)
+    from django.contrib.auth import get_user_model
+    from django.utils.crypto import get_random_string
+    a = Admission.objects.select_for_update().get(pk=pk)
+    if a.decision != "pending" or not a.consent or not a.decision_reference.strip():
+        raise ValidationError("Consentement et référence d'admission nécessaires.")
+    User = get_user_model()
+    if User.objects.filter(email__iexact=a.email).exists():
+        raise ValidationError("Adresse déjà utilisée : rapprochez le compte existant manuellement.")
+    u=User.objects.create_user(username="dem-"+get_random_string(20).lower(),email=a.email,
+        password=get_random_string(64),first_name=a.first_name,last_name=a.last_name)
+    m=Member.objects.create(user=u,first_name=a.first_name,last_name=a.last_name,
+        kind=a.kind,initial_kind=a.kind,phone=a.phone)
+    a.member=m
+    a.decision="approved"
+    a.save(update_fields=["member","decision"])
+    audit(actor,"admission.approved",a,reference=a.decision_reference)
+    return m
+
+@transaction.atomic
+def reverse_entry(pk, actor, reason):
+    require(actor,FINANCE)
+    original=LedgerEntry.objects.select_for_update().get(pk=pk)
+    if original.category in ("dues","aid","loan_in","loan_out","reversal") or LedgerEntry.objects.filter(reverses=original).exists():
+        raise ValidationError("Correction métier spécifique nécessaire ou écriture déjà contrepassée.")
+    today=timezone.localdate()
+    open_year(today)
+    if not reason.strip():
+        raise ValidationError("Motif obligatoire.")
+    entry=LedgerEntry.objects.create(date=today,direction="out" if original.direction=="in" else "in",
+        category="reversal",amount=original.amount,label=reason[:250],reverses=original,recorded_by=actor)
+    audit(actor,"ledger.reversed",entry,original=original.pk)
+    return entry
