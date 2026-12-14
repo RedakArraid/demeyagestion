@@ -1,5 +1,7 @@
 from io import BytesIO
 from decimal import Decimal
+from datetime import date
+from calendar import monthrange
 from django.db.models import Sum
 from django.http import FileResponse
 from django.utils import timezone
@@ -54,9 +56,11 @@ def make_pdf(title, sections, filename):
     buff.seek(0)
     return FileResponse(buff,as_attachment=True,filename=filename,content_type="application/pdf")
 
-def financial_data(year):
-    entries=LedgerEntry.objects.filter(date__year=year)
-    opening=balance(LedgerEntry.objects.filter(date__year__lt=year))
+def financial_data(year,month=None):
+    first=date(year,month or 1,1)
+    last=date(year,month or 12,monthrange(year,month or 12)[1])
+    entries=LedgerEntry.objects.filter(date__range=(first,last))
+    opening=balance(LedgerEntry.objects.filter(date__lt=first))
     incoming=entries.filter(direction="in").aggregate(s=Sum("amount"))["s"] or ZERO
     outgoing=entries.filter(direction="out").aggregate(s=Sum("amount"))["s"] or ZERO
     categories={k:v for k,v in LedgerEntry.CATEGORIES}
@@ -70,6 +74,7 @@ def financial_data(year):
     if policy:
         categories_eligible=["dues"] if policy.allocation_base=="dues" else ["dues","donation","grant","other_in"]
         eligible=entries.filter(direction="in",category__in=categories_eligible).aggregate(s=Sum("amount"))["s"] or ZERO
+        eligible-=entries.filter(category="reversal",direction="out",reverses__category__in=categories_eligible).aggregate(s=Sum("amount"))["s"] or ZERO
         activity_allocation=(eligible*Decimal(policy.activity_share)/100).quantize(Decimal("0.01"))
         reserve_allocation=eligible-activity_allocation
     return {"opening":opening,"incoming":incoming,"outgoing":outgoing,"closing":end,
@@ -78,8 +83,8 @@ def financial_data(year):
         "loan_out":entries.filter(category="loan_out").aggregate(s=Sum("amount"))["s"] or ZERO,
         "loan_in":entries.filter(category="loan_in").aggregate(s=Sum("amount"))["s"] or ZERO}
 
-def financial_pdf(year):
-    d=financial_data(year)
+def financial_pdf(year,month=None):
+    d=financial_data(year,month)
     main=[["Indicateur","Montant"],["Solde antérieur",money(d["opening"])],
           ["Encaissements",money(d["incoming"])],["Décaissements",money(d["outgoing"])],
           ["Variation de trésorerie",money(d["change"])],["Solde théorique",money(d["closing"])],
@@ -92,7 +97,8 @@ def financial_pdf(year):
         sections.append(("Affectation budgétaire indicative",[["Indicateur","Montant"],["Assiette "+d["policy"].get_allocation_base_display(),money(d["allocation_eligible"])],["Activités et aides",money(d["activity_allocation"])],["Réserve",money(d["reserve_allocation"])],["Seuil de réserve",money(d["policy"].reserve_floor)]]))
         sections.append(("Méthode","Les affectations de recettes ne sont pas des soldes bancaires séparés. Les arbitrages de dépenses doivent être documentés."))
     sections.append(("Validation","Trésorier : __________________   Président : __________________"))
-    return make_pdf(f"Rapport financier — {year}",sections,f"demeya-finances-{year}.pdf")
+    period=f"{month:02d}/{year}" if month else str(year)
+    return make_pdf(f"Rapport financier — {period}",sections,f"demeya-finances-{period.replace(chr(47),chr(45))}.pdf")
 
 def activity_pdf(year):
     rows=[["Date","Activité","Budget","Dépenses brutes","Bénéficiaires"]]

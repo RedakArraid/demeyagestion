@@ -2,6 +2,7 @@ import csv
 from datetime import date
 from decimal import Decimal,InvalidOperation
 from django.core.management.base import BaseCommand,CommandError
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from gestion.models import BankLine
 
@@ -33,6 +34,6 @@ class Command(BaseCommand):
                     obj.full_clean()
                     if o["apply"]: obj.save()
                     n+=1
-        except (OSError,ValueError,InvalidOperation) as e:
+        except (OSError,ValueError,InvalidOperation,ValidationError) as e:
             raise CommandError(str(e))
         self.stdout.write(f"{n} nouvelle(s) ligne(s), {skips} déjà présente(s). {'Importé' if o['apply'] else 'Aperçu uniquement'}.")

@@ -78,17 +78,21 @@ def dashboard(request):
     member=Member.objects.filter(user=request.user).first()
     user_roles=roles(request.user)
     today=timezone.localdate()
+    try:
+        year=checked_year(int(request.GET.get("annee",today.year)))
+    except (ValueError,TypeError,Http404):
+        year=today.year
     context={"member":member,"roles":user_roles,"finance":bool(user_roles&FINANCE),
         "administration":bool(user_roles&ADMINISTRATION),"report_activity":bool(user_roles&{PRESIDENT,SECRETARY,VICE}),
-        "year":today.year}
+        "year":year,"years":range(2025,max(today.year+2,2028)),"months":range(1,13)}
     if member:
-        dues=member.dues.filter(period__year=today.year).prefetch_related("allocations")
+        dues=member.dues.filter(period__year=year).prefetch_related("allocations")
         context.update(dues=dues,paid=sum((d.paid for d in dues),ZERO),outstanding=total_due(member,today),
             payments=member.payments.all().order_by("-created")[:15],aids=member.aids.all().order_by("-date")[:10],
             loans=member.loans.all().order_by("-date")[:10],changes=member.changes.all().order_by("-requested")[:10],
             notifications=member.notifications.order_by("-created")[:10])
     if context["finance"]:
-        context.update(cash=balance(),finance_summary=financial_data(today.year),
+        context.update(cash=balance(),finance_summary=financial_data(year),
             pending_payments=Payment.objects.filter(state="pending").count(),
             pending_loans=Loan.objects.filter(state="pending").count(),
             pending_bank=BankLine.objects.filter(entry__isnull=True).count(),
@@ -98,8 +102,8 @@ def dashboard(request):
         context.update(member_count=Member.objects.filter(active=True).count(),
             admission_count=Admission.objects.filter(decision="pending").count(),
             aid_count=Aid.objects.filter(state="pending").count(),
-            activity_count=Activity.objects.filter(date__year=today.year,completed=True).count(),
-            meeting_count=Meeting.objects.filter(date__year=today.year).count())
+            activity_count=Activity.objects.filter(date__year=year,completed=True).count(),
+            meeting_count=Meeting.objects.filter(date__year=year).count())
     return render(request,"dashboard.html",context)
 
 @login_required
@@ -156,8 +160,17 @@ def card_pdf(request):
     logo=settings.BASE_DIR / "static" / "logo.webp"
     if logo.exists():
         c.drawImage(ImageReader(str(logo)),72*mm,42*mm,11*mm,8.25*mm,mask="auto")
-    c.setFont("Helvetica-Bold",9);c.drawString(5*mm,29*mm,(m.first_name+" "+m.last_name)[:28])
-    c.setFont("Helvetica",8);c.drawString(5*mm,23*mm,m.get_kind_display())
+    offset=5
+    if m.photo:
+        try:
+            with m.photo.open("rb") as source:
+                portrait=ImageOps.fit(ImageOps.exif_transpose(Image.open(source)).convert("RGB"),(180,220))
+                c.drawImage(ImageReader(portrait),5*mm,20*mm,12*mm,15*mm)
+                offset=19
+        except (OSError,ValueError):
+            pass
+    c.setFont("Helvetica-Bold",9);c.drawString(offset*mm,31*mm,(m.first_name+" "+m.last_name)[:25])
+    c.setFont("Helvetica",8);c.drawString(offset*mm,25*mm,m.get_kind_display())
     c.setFont("Helvetica",6);c.drawString(5*mm,16*mm,m.code)
     c.drawString(5*mm,11*mm,"Adhésion : "+m.joined.strftime("%d/%m/%Y"))
     token=Signer(salt="member-card").sign(str(m.number))
@@ -222,7 +235,14 @@ def checked_year(year):
 def finance_report(request,year):
     if not can(request.user,FINANCE):
         raise PermissionDenied
-    return financial_pdf(checked_year(year))
+    month=None
+    if request.GET.get("month"):
+        try:
+            month=int(request.GET["month"])
+            if not 1<=month<=12: raise ValueError
+        except ValueError:
+            raise Http404
+    return financial_pdf(checked_year(year),month)
 
 @login_required
 @never_cache
@@ -287,3 +307,42 @@ def read_notifications(request):
     m=own_member(request)
     m.notifications.filter(read=False).update(read=True)
     return redirect("dashboard")
+
+@login_required
+@never_cache
+def ledger_xlsx(request,year):
+    if not can(request.user,FINANCE):
+        raise PermissionDenied
+    checked_year(year)
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter
+    from openpyxl.worksheet.table import Table, TableStyleInfo
+    book=Workbook()
+    ws=book.active
+    ws.title="Journal"
+    ws.append(["Date","Sens","Catégorie","Montant EUR","Libellé","Référence"])
+    for e in LedgerEntry.objects.filter(date__year=year).order_by("date","pk"):
+        ws.append([e.date,e.get_direction_display(),e.get_category_display(),float(e.amount),e.label,str(e.pk)])
+        for c in (2,3,5,6):
+            ws.cell(ws.max_row,c).data_type="s"
+        ws.cell(ws.max_row,1).number_format="dd/mm/yyyy"
+        ws.cell(ws.max_row,4).number_format='#,##0.00 "€"'
+    ws.freeze_panes="A2"
+    for i,w in enumerate([14,12,30,18,55,14],1):
+        ws.column_dimensions[get_column_letter(i)].width=w
+    for cell in ws[1]:
+        cell.font=Font(color="FFFFFF",bold=True)
+        cell.fill=PatternFill("solid",fgColor="102B52")
+    if ws.max_row>1:
+        table=Table(displayName="JournalDemeya",ref=f"A1:F{ws.max_row}")
+        table.tableStyleInfo=TableStyleInfo(name="TableStyleMedium2",showRowStripes=True)
+        ws.add_table(table)
+    buf=BytesIO();book.save(buf);buf.seek(0)
+    return FileResponse(buf,content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",as_attachment=True,filename=f"journal-demeya-{year}.xlsx")
+
+def service_worker(request):
+    from django.conf import settings
+    response=HttpResponse((settings.BASE_DIR/"static"/"sw.js").read_text(encoding="utf-8"),content_type="application/javascript")
+    response["Cache-Control"]="no-store"
+    return response

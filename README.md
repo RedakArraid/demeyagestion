@@ -26,6 +26,8 @@ docker compose up -d web
 
 Site : http://localhost:8000/ · Connexion : /connexion/ · Gestion : /gestion/
 
+Une fois servi en HTTPS, le site est installable sur les navigateurs compatibles PWA. Aucun contenu privé n'est conservé hors ligne.
+
 Pour explorer un environnement local avec des personnes fictives uniquement :
 
 ```sh
@@ -45,7 +47,7 @@ Alternative sans Docker : Python 3.12, environnement virtuel, `pip install -r re
 5. Les membres déclarent les paiements/dons, le trésorier contrôle les fonds reçus puis valide. L'affectation des cotisations suit les échéances les plus anciennes. Les reçus ne sont pas fiscaux.
 6. Renseignez les références des décisions collectives pour les aides/prêts ; versements et remboursements sont saisis après exécution réelle, jamais déclenchés automatiquement.
 7. Publiez les activités et leurs photos seulement après vérification des autorisations.
-8. Consultez le tableau de bord, les rapports PDF et le journal CSV. Les écritures ne sont pas modifiables depuis l'administration, et seules les corrections ordinaires sont contrepassables par l'interface.
+8. Consultez le tableau de bord, les rapports PDF mensuels/annuels et les journaux CSV/XLSX. Les écritures ne sont pas modifiables depuis l'administration, et seules les corrections ordinaires sont contrepassables par l'interface.
 
 ## Tests
 

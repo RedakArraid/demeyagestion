@@ -5,6 +5,7 @@ from gestion.admin import site
 
 urlpatterns=[
     path("",views.home,name="home"),
+    path("sw.js",views.service_worker,name="service_worker"),
     path("activites/",views.activities,name="activities"),
     path("activites/<int:pk>/",views.activity,name="activity"),
     path("photos/<int:pk>/",views.photo,name="activity_photo"),
@@ -28,6 +29,7 @@ urlpatterns=[
     path("rapports/finances/<int:year>.pdf",views.finance_report,name="finance_report"),
     path("rapports/activites/<int:year>.pdf",views.activity_report,name="activity_report"),
     path("rapports/journal/<int:year>.csv",views.ledger_csv,name="ledger_csv"),
+    path("rapports/journal/<int:year>.xlsx",views.ledger_xlsx,name="ledger_xlsx"),
     path("finance/rapprocher/",views.finance_action,{"kind":"reconcile"},name="reconcile"),
     path("finance/prets/<int:pk>/rembourser/",views.finance_action,{"kind":"repay"},name="repay"),
     path("finance/ecritures/<int:pk>/corriger/",views.finance_action,{"kind":"reverse"},name="reverse"),

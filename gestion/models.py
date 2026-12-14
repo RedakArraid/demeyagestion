@@ -41,9 +41,9 @@ class Member(models.Model):
     def __str__(self):
         return f"{self.first_name} {self.last_name}"
     def clean(self):
-        if self.status_since < self.joined:
+        if self.status_since and self.joined and self.status_since < self.joined:
             raise ValidationError("La date de statut précède l'adhésion.")
-        if self.left_on and self.left_on < self.joined:
+        if self.left_on and self.joined and self.left_on < self.joined:
             raise ValidationError("La fin précède l'adhésion.")
         if self.active and self.left_on:
             raise ValidationError("Une adhésion terminée ne peut pas être active.")
@@ -300,6 +300,8 @@ class Mandate(models.Model):
     end = models.DateField()
     reference = models.CharField(max_length=250)
     def clean(self):
+        if not self.start or not self.end or not self.member_id:
+            return
         if self.end <= self.start:
             raise ValidationError("Fin postérieure au début requise.")
         if self.role in ("president","treasurer") and self.member.kind != MemberType.ACTIVE:
