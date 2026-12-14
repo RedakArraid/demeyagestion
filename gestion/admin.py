@@ -368,7 +368,6 @@ class AuditAdmin(ReadOnlyAdmin):
     list_display=("created","actor","action","object_type","object_id")
     list_filter=("action","object_type")
 
-@admin.register(FiscalClose,site=site)
 class CloseForm(ModelForm):
     class Meta:
         model=FiscalClose
@@ -379,6 +378,7 @@ class CloseForm(ModelForm):
             raise ValidationError("Exercice achevé et paramétré requis.")
         return year
 
+@admin.register(FiscalClose,site=site)
 class CloseAdmin(RoleAdmin):
     form=CloseForm
     view_roles=FINANCE
