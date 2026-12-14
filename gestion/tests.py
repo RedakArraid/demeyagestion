@@ -1,4 +1,5 @@
-from datetime import date
+from datetime import date, timedelta
+from io import BytesIO
 from decimal import Decimal
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError, PermissionDenied
@@ -8,7 +9,7 @@ from django.utils import timezone
 from django.core.files.uploadedfile import SimpleUploadedFile
 from .models import *
 from .services import (generate_dues,validate_payment,reconcile,approve_aid,aid_eligibility,
-    reverse_entry,approve_status,balance,repay_loan,approve_loan,disburse_loan,approve_admission)
+    reverse_entry,approve_status,balance,repay_loan,approve_loan,disburse_loan,approve_admission,disburse_aid)
 from .permissions import roles
 
 D=Decimal
@@ -87,7 +88,9 @@ class GestionTests(TestCase):
         self.client.force_login(self.other)
         self.assertEqual(self.client.get(reverse("payment_receipt",args=[p.pk])).status_code,404)
         self.client.force_login(self.u)
-        self.assertEqual(self.client.get(reverse("payment_receipt",args=[p.pk])).status_code,200)
+        response=self.client.get(reverse("payment_receipt",args=[p.pk]))
+        self.assertEqual(response.status_code,200)
+        self.assertTrue(b"".join(response.streaming_content).startswith(b"%PDF-"))
     def test_private_document_object_permission(self):
         p=self.payment()
         self.client.force_login(self.other)
@@ -115,9 +118,11 @@ class GestionTests(TestCase):
         response=self.client.get(reverse("card_pdf"))
         self.assertEqual(response.status_code,200)
         self.assertEqual(response["Content-Type"],"application/pdf")
-        response.close()
+        self.assertTrue(b"".join(response.streaming_content).startswith(b"%PDF-"))
         self.client.force_login(self.admin)
-        self.assertEqual(self.client.get(reverse("finance_report",args=[self.year])).status_code,200)
+        response=self.client.get(reverse("finance_report",args=[self.year]))
+        self.assertEqual(response.status_code,200)
+        self.assertTrue(b"".join(response.streaming_content).startswith(b"%PDF-"))
     def test_admin_home_and_payment_form(self):
         self.client.force_login(self.admin)
         self.assertEqual(self.client.get(reverse("admin:index")).status_code,200)
@@ -136,3 +141,59 @@ class GestionTests(TestCase):
         self.assertTrue(m.user.is_active)
         self.assertNotEqual(m.user.password,"")
         with self.assertRaises(ValidationError):approve_admission(a.pk,self.admin)
+
+    def test_loan_disbursement_repayment_and_balance(self):
+        LedgerEntry.objects.create(date=self.today,direction="in",category="grant",amount=D("500"),label="Test",recorded_by=self.admin)
+        loan=Loan.objects.create(member=self.m,requested=D("200"),approved_amount=D("200"),reason="Fictif",decision_reference="PV test",agreement="private/loans/test.pdf")
+        LoanInstallment.objects.create(loan=loan,deadline=self.today+timedelta(days=30),amount=D("200"))
+        approve_loan(loan.pk,self.admin)
+        disburse_loan(loan.pk,self.admin)
+        loan.refresh_from_db()
+        self.assertEqual(loan.state,"paid")
+        self.assertEqual(loan.outstanding,D("200"))
+        self.assertEqual(balance(),D("300"))
+        with self.assertRaises(ValidationError):repay_loan(loan.pk,D("201"),self.today,"Test",self.admin)
+        repay_loan(loan.pk,D("60"),self.today,"Test",self.admin)
+        self.assertEqual(loan.outstanding,D("140"))
+        repay_loan(loan.pk,D("140"),self.today,"Test",self.admin)
+        loan.refresh_from_db()
+        self.assertEqual(loan.state,"closed")
+        self.assertEqual(loan.outstanding,ZERO)
+        self.assertEqual(balance(),D("500"))
+    def test_aid_exception_requires_vote_and_funds(self):
+        validate_payment(self.payment("255").pk,self.admin)
+        a=Aid.objects.create(member=self.m,kind="emergency",amount_requested=D("100"),approved_amount=D("100"),decision_reference="Dérogation votée",exceptional=True)
+        approve_aid(a.pk,self.admin)
+        disburse_aid(a.pk,self.admin)
+        a.refresh_from_db()
+        self.assertEqual(a.state,"paid")
+        self.assertEqual(balance(),D("155"))
+        with self.assertRaises(ValidationError):disburse_aid(a.pk,self.admin)
+    def test_xlsx_export_and_formula_injection(self):
+        from openpyxl import load_workbook
+        LedgerEntry.objects.create(date=self.today,direction="in",category="grant",amount=D("50"),label="=1+1",recorded_by=self.admin)
+        self.client.force_login(self.admin)
+        response=self.client.get(reverse("ledger_xlsx",args=[self.year]))
+        self.assertEqual(response.status_code,200)
+        book=load_workbook(BytesIO(b"".join(response.streaming_content)))
+        self.assertEqual(book.active["E2"].value,"=1+1")
+        self.assertEqual(book.active["E2"].data_type,"s")
+        self.assertEqual(book.active["D2"].value,50)
+    def test_treasurer_and_community_permissions(self):
+        self.u.is_staff=True;self.u.save()
+        self.other.is_staff=True;self.other.save()
+        Mandate.objects.create(member=self.m,role="treasurer",start=date(self.year,1,1),end=date(self.year,12,31),reference="Test")
+        Mandate.objects.create(member=self.m2,role="community",start=date(self.year,1,1),end=date(self.year,12,31),reference="Test")
+        self.client.force_login(self.other)
+        self.assertEqual(self.client.get(reverse("admin:gestion_activity_changelist")).status_code,200)
+        self.assertEqual(self.client.get(reverse("admin:gestion_payment_changelist")).status_code,403)
+        self.assertEqual(self.client.get(reverse("ledger_xlsx",args=[self.year])).status_code,403)
+        self.client.force_login(self.u)
+        self.assertEqual(self.client.get(reverse("admin:gestion_payment_changelist")).status_code,200)
+        self.assertEqual(self.client.get(reverse("admin:gestion_activity_add")).status_code,403)
+    def test_monthly_report(self):
+        self.client.force_login(self.admin)
+        response=self.client.get(reverse("finance_report",args=[self.year]),{"month":self.today.month})
+        self.assertEqual(response.status_code,200)
+        self.assertTrue(b"".join(response.streaming_content).startswith(b"%PDF-"))
+        self.assertEqual(self.client.get(reverse("finance_report",args=[self.year]),{"month":13}).status_code,404)
