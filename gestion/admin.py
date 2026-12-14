@@ -115,7 +115,7 @@ class AdmissionAdmin(RoleAdmin):
 @admin.register(Policy,site=site)
 class PolicyAdmin(RoleAdmin):
     view_roles=FINANCE|ADMINISTRATION
-    list_display=("year","monthly","admission_fee","activity_share","reserve_floor","annual_aid_cap")
+    list_display=("year","monthly","admission_fee","allocation_base","activity_share","reserve_floor","annual_aid_cap")
     def has_change_permission(self,request,obj=None):
         return super().has_change_permission(request,obj) and (obj is None or not Due.objects.filter(period__year=obj.year).exists())
 
@@ -130,13 +130,13 @@ class DueAdmin(ReadOnlyAdmin):
 class PaymentAdmin(RoleAdmin):
     view_roles=FINANCE
     edit_roles=FINANCE
-    list_display=("member","amount","date","method","state","reference")
-    list_filter=("state","method","date")
+    list_display=("member","purpose","amount","date","method","state","reference")
+    list_filter=("state","purpose","method","date")
     search_fields=("member__last_name","reference")
     readonly_fields=("state","created","reviewed_at","reviewed_by","download")
     actions=("approve","refuse")
     def get_readonly_fields(self,request,obj=None):
-        return tuple(self.readonly_fields)+(("member","amount","date","method","reference","note","proof") if obj else ())
+        return tuple(self.readonly_fields)+(("member","purpose","amount","date","method","reference","note","proof") if obj else ())
     def has_change_permission(self,request,obj=None):
         return super().has_change_permission(request,obj) and (obj is None or obj.state=="pending")
     @admin.display(description="Justificatif sécurisé")
@@ -180,10 +180,11 @@ class AidAdmin(RoleAdmin):
     list_filter=("state","kind")
     actions=("approve","disburse","refuse")
     readonly_fields=("member","kind","date","amount_requested","note","proof","state","download")
-    def get_exclude(self,request,obj=None):
+    def get_fields(self,request,obj=None):
+        fields=super().get_fields(request,obj)
         if not can(request.user,{PRESIDENT,SECRETARY}):
-            return ("note","proof","download")
-        return ()
+            return [f for f in fields if f not in ("note","proof","download")]
+        return fields
     def get_readonly_fields(self,request,obj=None):
         r=list(self.readonly_fields)
         if not can(request.user,{PRESIDENT}) or (obj and obj.state!="pending"):

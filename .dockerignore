@@ -1,0 +1,11 @@
+.git
+.env
+.venv
+media
+private
+staticfiles
+*.sqlite3
+*.xlsx
+*.csv
+*.pdf
+__pycache__

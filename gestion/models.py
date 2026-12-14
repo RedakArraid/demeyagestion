@@ -47,6 +47,8 @@ class Member(models.Model):
             raise ValidationError("La fin précède l'adhésion.")
         if self.active and self.left_on:
             raise ValidationError("Une adhésion terminée ne peut pas être active.")
+        if not self.active and not self.left_on:
+            raise ValidationError("Indiquez la date de fin de l’adhésion.")
         if self.kind == MemberType.ASSOCIATE and not self.related_member_id:
             raise ValidationError("Un membre associé doit être rattaché à un membre.")
 
@@ -69,6 +71,7 @@ class Policy(models.Model):
     year = models.PositiveIntegerField(unique=True, validators=[MinValueValidator(2025), MaxValueValidator(2100)])
     monthly = models.DecimalField(max_digits=9, decimal_places=2, default=Decimal("20.00"), validators=POS)
     admission_fee = models.DecimalField(max_digits=9, decimal_places=2, default=Decimal("15.00"), validators=NONNEG)
+    allocation_base = models.CharField(max_length=12, choices=[("dues","Cotisations uniquement"),("income","Recettes hors prêts et solde initial")], default="dues")
     activity_share = models.PositiveSmallIntegerField(default=70, validators=[MaxValueValidator(100)])
     annual_aid_cap = models.DecimalField(max_digits=9, decimal_places=2, default=Decimal("250.00"), validators=NONNEG)
     reserve_floor = models.DecimalField(max_digits=9, decimal_places=2, default=ZERO, validators=NONNEG)
@@ -143,6 +146,7 @@ class Attendance(models.Model):
         constraints = [models.UniqueConstraint(fields=["activity","member"], name="unique_activity_attendance")]
 
 class Payment(models.Model):
+    purpose = models.CharField(max_length=12, choices=[("dues","Cotisation / adhésion"),("donation","Don")], default="dues")
     member = models.ForeignKey(Member, on_delete=models.PROTECT, related_name="payments")
     amount = models.DecimalField(max_digits=11, decimal_places=2, validators=POS)
     date = models.DateField(default=timezone.localdate)
@@ -297,6 +301,12 @@ class Mandate(models.Model):
             raise ValidationError("Fonction réservée aux membres actifs.")
         if self.role in ("vice_president","secretary") and self.member.kind not in (MemberType.ACTIVE, MemberType.VOLUNTEER):
             raise ValidationError("Type de membre incompatible.")
+        if self.role == "community" and self.member.kind not in (MemberType.ACTIVE,MemberType.VOLUNTEER,MemberType.ASSOCIATE):
+            raise ValidationError("Type de membre incompatible.")
+        if self.role != "community" and Mandate.objects.filter(role=self.role,start__lte=self.end,end__gte=self.start).exclude(pk=self.pk).exists():
+            raise ValidationError("Deux mandats ne peuvent se chevaucher pour cette fonction.")
+        if not self.member.active:
+            raise ValidationError("Adhésion terminée.")
     def __str__(self):
         return f"{self.get_role_display()} – {self.member}"
 

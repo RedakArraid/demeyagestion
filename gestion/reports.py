@@ -64,8 +64,16 @@ def financial_data(year):
         for row in entries.values("category","direction").annotate(total=Sum("amount")).order_by("category")]
     policy=Policy.objects.filter(year=year).first()
     end=opening+incoming-outgoing
+    eligible=ZERO
+    activity_allocation=ZERO
+    reserve_allocation=ZERO
+    if policy:
+        categories_eligible=["dues"] if policy.allocation_base=="dues" else ["dues","donation","grant","other_in"]
+        eligible=entries.filter(direction="in",category__in=categories_eligible).aggregate(s=Sum("amount"))["s"] or ZERO
+        activity_allocation=(eligible*Decimal(policy.activity_share)/100).quantize(Decimal("0.01"))
+        reserve_allocation=eligible-activity_allocation
     return {"opening":opening,"incoming":incoming,"outgoing":outgoing,"closing":end,
-        "change":incoming-outgoing,"breakdown":breakdown,"policy":policy,
+        "change":incoming-outgoing,"breakdown":breakdown,"policy":policy,"allocation_eligible":eligible,"activity_allocation":activity_allocation,"reserve_allocation":reserve_allocation,
         "unreconciled":entries.filter(bankline__isnull=True).count(),
         "loan_out":entries.filter(category="loan_out").aggregate(s=Sum("amount"))["s"] or ZERO,
         "loan_in":entries.filter(category="loan_in").aggregate(s=Sum("amount"))["s"] or ZERO}
@@ -81,7 +89,8 @@ def financial_pdf(year):
     sections=[("Synthèse de trésorerie",main),("Répartition des mouvements",categories),
         ("Contrôles",f"{d['unreconciled']} écritures sans rapprochement bancaire. Les mouvements de caisse peuvent être concernés. Ce rapport de trésorerie n'est pas un bilan comptable certifié.")]
     if d["policy"]:
-        sections.append(("Paramètres votés",f"Activités et aides : {d['policy'].activity_share} %. Réserve : {100-d['policy'].activity_share} %. Seuil de réserve : {money(d['policy'].reserve_floor)}. Le seuil ne vaut pas affectation comptable."))
+        sections.append(("Affectation budgétaire indicative",[["Indicateur","Montant"],["Assiette "+d["policy"].get_allocation_base_display(),money(d["allocation_eligible"])],["Activités et aides",money(d["activity_allocation"])],["Réserve",money(d["reserve_allocation"])],["Seuil de réserve",money(d["policy"].reserve_floor)]]))
+        sections.append(("Méthode","Les affectations de recettes ne sont pas des soldes bancaires séparés. Les arbitrages de dépenses doivent être documentés."))
     sections.append(("Validation","Trésorier : __________________   Président : __________________"))
     return make_pdf(f"Rapport financier — {year}",sections,f"demeya-finances-{year}.pdf")
 

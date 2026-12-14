@@ -106,7 +106,7 @@ def dashboard(request):
 @never_cache
 def member_action(request,kind):
     member=own_member(request,True)
-    options={"payment":(PaymentForm,"Déclarer un paiement"),"aid":(AidForm,"Déclarer un événement / demander une aide"),
+    options={"payment":(PaymentForm,"Déclarer un paiement"),"donation":(PaymentForm,"Déclarer un don déjà effectué"),"aid":(AidForm,"Déclarer un événement / demander une aide"),
              "loan":(LoanForm,"Demander un prêt"),"status":(StatusForm,"Demander un changement de statut"),
              "profile":(ProfileForm,"Mon profil")}
     if kind not in options:
@@ -123,6 +123,8 @@ def member_action(request,kind):
         obj=form.save(commit=False)
         if kind!="profile":
             obj.member=member
+        if kind=="donation":
+            obj.purpose="donation"
         if kind=="status":
             if member.changes.filter(decision="pending").exists():
                 form.add_error(None,"Une demande est déjà en attente.")
@@ -150,6 +152,10 @@ def card_pdf(request):
     c.setFillColor(colors.HexColor("#102b52"));c.rect(0,0,86*mm,54*mm,fill=1,stroke=0)
     c.setFillColor(colors.white);c.setFont("Helvetica-Bold",13);c.drawString(5*mm,45*mm,"ASSOCIATION DÈMÈYA")
     c.setFont("Helvetica",7);c.drawString(5*mm,39*mm,"Carte de membre  |  RNA W932013444")
+    from django.conf import settings
+    logo=settings.BASE_DIR / "static" / "logo.webp"
+    if logo.exists():
+        c.drawImage(ImageReader(str(logo)),72*mm,42*mm,11*mm,8.25*mm,mask="auto")
     c.setFont("Helvetica-Bold",9);c.drawString(5*mm,29*mm,(m.first_name+" "+m.last_name)[:28])
     c.setFont("Helvetica",8);c.drawString(5*mm,23*mm,m.get_kind_display())
     c.setFont("Helvetica",6);c.drawString(5*mm,16*mm,m.code)
@@ -180,7 +186,7 @@ def payment_receipt(request,pk):
     rows=[["Information","Valeur"],["Adhérent",str(p.member)],["Numéro",p.member.code],["Montant",money(p.amount)],
           ["Date",str(p.date)],["Moyen",p.get_method_display()],["Référence interne",str(p.pk)]]
     allocations=[["Échéance","Montant affecté"]]+[[str(a.due.period),money(a.amount)] for a in p.allocations.select_related("due")]
-    return make_pdf("Reçu de cotisation",[("Paiement confirmé",rows),("Affectation",allocations),
+    return make_pdf("Attestation de don (non fiscale)" if p.purpose=="donation" else "Reçu de cotisation",[("Paiement confirmé",rows),("Affectation",allocations),
         ("Information","Ce document n'est pas un reçu fiscal ouvrant droit à une réduction d'impôt.")],f"recu-{p.pk}.pdf")
 
 @login_required

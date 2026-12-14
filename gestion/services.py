@@ -103,6 +103,15 @@ def validate_payment(pk, actor):
         raise ValidationError("Paiement déjà comptabilisé.")
     if payment.reference and Payment.objects.filter(member=member,reference=payment.reference,state="validated").exists():
         raise ValidationError("Référence déjà utilisée pour ce membre.")
+    if payment.purpose == "donation":
+        entry = LedgerEntry.objects.create(date=payment.date,direction="in",category="donation",amount=payment.amount,label="Don déclaré par un membre",member=member,payment=payment,recorded_by=actor)
+        payment.state="validated"
+        payment.reviewed_by=actor
+        payment.reviewed_at=timezone.now()
+        payment.save(update_fields=["state","reviewed_by","reviewed_at"])
+        audit(actor,"donation.validated",payment,entry=entry.pk)
+        notify(member,f"payment-{pk}-validated",f"Votre don de {payment.amount} € a été confirmé.")
+        return entry
     dues = list(Due.objects.select_for_update().filter(member=member).order_by("deadline","kind","pk"))
     outstanding = sum((d.outstanding for d in dues),ZERO)
     if payment.amount > outstanding:
@@ -165,6 +174,17 @@ def aid_eligibility(aid):
         reasons.append("Membre non actif à la date de demande.")
     if total_due(member,as_of) > ZERO:
         reasons.append("Cotisations échues impayées.")
+    # Absence de données ne signifie pas absence de dettes.
+    cursor = member.joined.replace(day=1)
+    while cursor <= as_of.replace(day=1):
+        last = date(cursor.year,cursor.month,monthrange(cursor.year,cursor.month)[1])
+        end = min(last,as_of)
+        first = max(cursor,member.joined)
+        if first <= end and any(member_kind_at(member,date(cursor.year,cursor.month,n))==MemberType.ACTIVE for n in range(first.day,end.day+1)):
+            if not member.dues.filter(kind="monthly",period=cursor).exists():
+                reasons.append("Historique des échéances incomplet : contrôle du trésorier requis.")
+                break
+        cursor = add_months(cursor,1)
     last_change = member.changes.filter(decision="approved",target=MemberType.ACTIVE,effective__lte=as_of).order_by("-effective").first()
     annual = list(member.dues.filter(kind="monthly",period__year=as_of.year))
     annual_paid = len(annual) == 12 and all(d.outstanding == ZERO for d in annual)
