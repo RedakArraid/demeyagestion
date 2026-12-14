@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="hero"><div class="shell hero-grid">
+<div><span class="eyebrow">ASSOCIATION SOLIDAIRE · ÎLE-DE-FRANCE</span><h1>L'entraide dans la fraternité.</h1>
+<p>Personne ne devrait traverser seul les moments importants de la vie. Ensemble, renforçons les liens, partageons et agissons pour une société plus solidaire.</p>
+<div class="actions"><a class="button red" href="{% url 'admission' %}">Nous rejoindre</a><a class="button outline light" href="{% url 'activities' %}">Découvrir nos actions</a></div></div>
+<div class="hero-symbol" aria-hidden="true"><span>DÈMÈYA</span><strong>Entraide<br>Solidarité<br>Fraternité</strong><div class="line"></div><small>Depuis 2025</small></div>
+</div></section>
+<section class="shell section"><span class="eyebrow">QUI SOMMES-NOUS ?</span><h2>Une communauté qui s'entraide</h2><p class="lead">Fondée en 2025, DÈMÈYA tire son nom du bambara, où il signifie « entraide ». L'association rassemble des membres actifs et bénévoles autour de valeurs communes, en Île-de-France.</p></section>
+<section class="soft" id="missions"><div class="shell section"><span class="eyebrow">NOS MISSIONS</span><h2>Quatre engagements au quotidien</h2><div class="grid four">
+<article class="card"><span class="num">01</span><h3>Soutien familial et social</h3><p>Accompagner les membres dans les moments importants et les situations difficiles.</p></article>
+<article class="card"><span class="num">02</span><h3>Renforcer les liens</h3><p>Organiser des activités conviviales, sportives et culturelles pour les membres et leurs familles.</p></article>
+<article class="card"><span class="num">03</span><h3>Actions solidaires</h3><p>Collectes, dons, soutien scolaire et initiatives sociales favorisant l'inclusion.</p></article>
+<article class="card"><span class="num">04</span><h3>Entraide pratique</h3><p>Déménagements, petits travaux, soutien moral et matériel, dans un esprit de bénévolat.</p></article>
+</div><div class="values"><span>Entraide</span><span>Solidarité</span><span>Diversité</span><span>Inclusion</span></div></div></section>
+<section class="shell section"><span class="eyebrow">NOS ACTIVITÉS</span><h2>Des actions concrètes</h2>
+<div class="grid three">{% for a in activities %}{% include "activity_tile.html" %}{% empty %}
+<article class="card"><span class="tag">Solidarité</span><h3>Paniers alimentaires Ramadan</h3><p>Actions de solidarité en 2025 et 2026 pour les familles dans le besoin.</p></article>
+<article class="card"><span class="tag">Sport</span><h3>Football Five</h3><p>Sport, partage et esprit d'équipe entre membres.</p></article>
+<article class="card"><span class="tag">Cohésion</span><h3>Repas de fraternité</h3><p>Des moments de convivialité et d'échange.</p></article>
+{% endfor %}</div><p><a href="{% url 'activities' %}">Toutes les activités →</a></p></section>
+<section class="soft" id="dons"><div class="shell section two-col"><div><span class="eyebrow">AGIR AVEC NOUS</span><h2>Votre soutien fait la différence.</h2><p>Vous pouvez contribuer aux actions solidaires, proposer votre aide ou rejoindre notre communauté.</p></div>
+<div class="card"><h3>Adhérer ou soutenir</h3><p>Membre actif : 15 € d'adhésion et 20 € par mois. Membre bénévole : 15 € d'adhésion, sans cotisation mensuelle.</p><div class="actions"><a class="button" href="{% url 'admission' %}">Adhérer</a>{% if association.donation_url %}<a class="button red" href="{{ association.donation_url }}" rel="noopener noreferrer">Faire un don</a>{% elif association.email %}<a href="mailto:{{ association.email }}">Contacter l'association pour donner</a>{% else %}<span class="muted">Collecte en ligne non configurée.</span>{% endif %}</div></div></div></section>
+{% endblock %}

@@ -1,0 +1,2 @@
+{% extends "base.html" %}{% block title %}Activités | DÈMÈYA{% endblock %}{% block content %}
+<section class="shell section"><span class="eyebrow">VIE ASSOCIATIVE</span><h1>Nos activités</h1><p class="lead">Découvrez les actions solidaires et les rencontres publiées par l'association.</p><div class="grid three">{% for a in activities %}{% include "activity_tile.html" %}{% empty %}<p>Aucune activité publiée pour le moment.</p>{% endfor %}</div></section>{% endblock %}
