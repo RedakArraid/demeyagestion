@@ -1,4 +1,5 @@
 from django.utils import timezone
+from django.db.models import Q
 from .models import Mandate, Member, MemberType
 
 PRESIDENT = "president"
@@ -9,7 +10,8 @@ VICE = "vice_president"
 FINANCE = {PRESIDENT, TREASURER}
 ADMINISTRATION = {PRESIDENT, SECRETARY}
 PUBLICATION = {PRESIDENT, COMMUNITY}
-OFFICERS = {PRESIDENT, TREASURER, SECRETARY, COMMUNITY, VICE}
+BOARD = {PRESIDENT,TREASURER,SECRETARY,VICE}
+OFFICERS = BOARD | {COMMUNITY}
 
 def roles(user):
     if not user.is_authenticated or not user.is_active:
@@ -20,7 +22,7 @@ def roles(user):
     if not member:
         return set()
     today = timezone.localdate()
-    result = set(Mandate.objects.filter(member=member, start__lte=today, end__gte=today).values_list("role",flat=True))
+    result = set(Mandate.objects.filter(member=member, start__lte=today, end__gte=today).filter(Q(terminated_on__isnull=True)|Q(terminated_on__gt=today)).values_list("role",flat=True))
     if member.kind != MemberType.ACTIVE:
         result -= {PRESIDENT,TREASURER}
     if member.kind not in (MemberType.ACTIVE,MemberType.VOLUNTEER):

@@ -42,6 +42,7 @@ class LoanForm(forms.ModelForm):
         labels={"requested":"Montant demandé (€)","reason":"Motif"}
 
 class StatusForm(forms.ModelForm):
+    reason=forms.CharField(label="Motif de la demande",max_length=2000,widget=forms.Textarea)
     class Meta:
         model=StatusChange
         fields=["target","reason"]

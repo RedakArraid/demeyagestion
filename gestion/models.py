@@ -79,6 +79,20 @@ class Policy(models.Model):
     def __str__(self):
         return str(self.year)
 
+class ContributionReminder(models.Model):
+    member = models.ForeignKey(Member,on_delete=models.PROTECT,related_name="contribution_reminders")
+    sent_on = models.DateField("Date du rappel écrit")
+    reference = models.CharField("Référence du rappel effectivement adressé",max_length=250)
+    recorded_by = models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.PROTECT,related_name="recorded_contribution_reminders")
+    created = models.DateTimeField(auto_now_add=True)
+    class Meta:
+        ordering=["-sent_on","-pk"]
+        constraints=[models.UniqueConstraint(fields=["member","sent_on"],name="unique_contribution_reminder_day")]
+        verbose_name="rappel écrit de cotisation"
+        verbose_name_plural="rappels écrits de cotisation"
+    def __str__(self):
+        return f"{self.member} – {self.sent_on:%d/%m/%Y}"
+
 class StatusChange(models.Model):
     member = models.ForeignKey(Member, on_delete=models.PROTECT, related_name="changes")
     previous = models.CharField(max_length=16, choices=MemberType.choices)
@@ -88,8 +102,30 @@ class StatusChange(models.Model):
     decision = models.CharField(max_length=16, choices=[("pending","En attente"),("approved","Validé"),("refused","Refusé")], default="pending")
     decision_reference = models.CharField(max_length=250, blank=True)
     reason = models.TextField(blank=True, max_length=2000)
+    origin = models.CharField(max_length=16,choices=[("legacy","Historique"),("member","Demande du membre"),("staff","Demande écrite enregistrée par un responsable"),("arrears","Signalement pour impayés")],default="legacy")
+    requested_by = models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.PROTECT,null=True,blank=True,related_name="requested_status_changes")
+    request_reference = models.CharField(max_length=250,blank=True)
+    reminder = models.ForeignKey(ContributionReminder,on_delete=models.PROTECT,null=True,blank=True,related_name="status_changes")
+    vote_round = models.PositiveIntegerField(default=0)
+    decided_by = models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.PROTECT,null=True,blank=True,related_name="decided_status_changes")
+    decided_at = models.DateTimeField(null=True,blank=True)
+    decision_note = models.TextField(blank=True,max_length=2000)
     def __str__(self):
         return f"{self.member} : {self.get_target_display()}"
+
+class StatusVote(models.Model):
+    change = models.ForeignKey(StatusChange,on_delete=models.PROTECT,related_name="votes")
+    voter = models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.PROTECT,related_name="status_votes")
+    role_snapshot = models.CharField(max_length=100)
+    round = models.PositiveIntegerField()
+    choice = models.CharField(max_length=12,choices=[("pending","En attente"),("yes","Pour"),("no","Contre"),("abstain","Abstention"),("absent","Absent (PV)")],default="pending")
+    voted_at = models.DateTimeField(null=True,blank=True)
+    absence_reference = models.CharField(max_length=250,blank=True)
+    class Meta:
+        constraints=[models.UniqueConstraint(fields=["change","round","voter"],name="unique_status_vote_round")]
+        ordering=["round","voter_id"]
+        verbose_name="vote de bascule"
+        verbose_name_plural="votes de bascule"
 
 class Due(models.Model):
     member = models.ForeignKey(Member, on_delete=models.PROTECT, related_name="dues")
@@ -310,6 +346,7 @@ class Mandate(models.Model):
     role = models.CharField(max_length=20, choices=[("president","Président"),("vice_president","Vice-président"),("secretary","Secrétaire"),("treasurer","Trésorier"),("community","Community Manager")])
     start = models.DateField()
     end = models.DateField()
+    terminated_on = models.DateField("Fin anticipée effective",null=True,blank=True,editable=False)
     reference = models.CharField(max_length=250)
     def clean(self):
         if not self.start or not self.end or not self.member_id:
@@ -322,7 +359,7 @@ class Mandate(models.Model):
             raise ValidationError("Type de membre incompatible.")
         if self.role == "community" and self.member.kind not in (MemberType.ACTIVE,MemberType.VOLUNTEER,MemberType.ASSOCIATE):
             raise ValidationError("Type de membre incompatible.")
-        if self.role != "community" and Mandate.objects.filter(role=self.role,start__lte=self.end,end__gte=self.start).exclude(pk=self.pk).exists():
+        if self.role != "community" and Mandate.objects.filter(role=self.role,start__lte=self.end,end__gte=self.start).filter(models.Q(terminated_on__isnull=True)|models.Q(terminated_on__gt=self.start)).exclude(pk=self.pk).exists():
             raise ValidationError("Deux mandats ne peuvent se chevaucher pour cette fonction.")
         if not self.member.active:
             raise ValidationError("Adhésion terminée.")

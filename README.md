@@ -59,6 +59,16 @@ Sans aucune configuration, les membres peuvent déclarer leurs règlements exter
 
 Pour proposer gratuitement le paiement en ligne via HelloAsso, créer et vérifier le compte de l'association sur https://www.helloasso.com/, puis créer le formulaire de cotisations adéquat. Renseigner son URL HTTPS officielle dans `HELLOASSO_DUES_URL` dans `.env` et recréer le service web (`docker compose up -d --force-recreate web`). Laisser ce champ vide pour désactiver le bouton. Les liens externes ne déclenchent aucune écriture ni transmission de données personnelles ; les membres déclarent ensuite leur paiement. Le montant à déclarer exclut la contribution volontaire à HelloAsso. Le trésorier vérifie la transaction, la référence et les éventuels doublons avant validation. Aucun webhook ni synchronisation API n'est activé, et les remboursements doivent être contrôlés manuellement. Les versements HelloAsso regroupant plusieurs paiements nécessitent une vérification manuelle ; le rapprochement unitaire actuel ne prend pas en charge les versements groupés. Ne pas enregistrer un reversement HelloAsso comme une seconde recette. Les modalités de collecte et la configuration bancaire doivent être validées par DÈMÈYA.
 
+## Basculements de statut et rappels
+
+Dans l'espace membre, la situation affiche le statut actuel et initial, les dates, les bascules du cycle initial, les retours actifs disponibles et la carence indicative d'accès aux aides. Le membre actif ou bénévole peut envoyer une demande motivée. Le président ou le secrétaire peut enregistrer une demande écrite reçue du membre ; le trésorier ou le président peut enregistrer un rappel écrit réellement adressé, puis signaler un dossier après trois mois sans régularisation ni demande volontaire. Le signalement ne modifie pas le statut.
+
+Dans Statuts, rappels et votes, le président ouvre un scrutin nominatif. Seuls les titulaires actifs des quatre fonctions du bureau votent (pas le compte technique sans mandat ni le community manager). Chacun vote une fois ou s'abstient ; une absence doit être documentée au PV. Le vote est favorable si pour > contre. La finalisation requiert tous les bulletins ou absences documentées, une composition inchangée et une référence de décision. En cas de renouvellement du bureau, les anciens bulletins restent archivés et un nouveau tour est ouvert. Le président applique la bascule après contrôle ; le compte technique superutilisateur conserve ses droits de secours.
+
+Les retours au statut actif sont bloqués durant deux ans après épuisement du premier retour. Les anciennes dettes restent dues. L'année courante doit être paramétrée : les échéances sont générées et ajustées lors de la bascule, sans toucher aux échéances déjà payées. Les mandats président/trésorier en cours sont terminés lors d'un passage bénévole ; aucun ancien mandat ne renaît lors d'un retour actif. Le registre et l'historique restent confidentiels ; les demandes de consultation des membres actifs sont instruites par le bureau.
+
+Les règles de majorité du bureau ne précisent pas le quorum et les textes réservent le vote aux actifs : le système utilise la majorité des voix exprimées par les titulaires actifs du bureau, abstentions et absences documentées exclues, sans inventer de quorum. Faire confirmer cette interprétation par le bureau avant production. Les rappels sont enregistrés après envoi effectif, pas envoyés par le module. La procédure pour impayés déclenche un dossier contrôlé et non une sanction automatique en arrière-plan. La cotisation du mois partiellement actif demeure entière (hypothèse déjà documentée). Les échéances antérieures manquantes ou les avances payées nécessitent une régularisation préalable.
+
 ## Tests
 
 ```sh
@@ -73,5 +83,6 @@ python manage.py test
 - [Import du classeur historique](docs/IMPORT.md)
 - [Déploiement et sécurité](docs/DEPLOIEMENT.md)
 - [Recette avant production](docs/RECETTE.md)
+- [Règles et parcours de bascule](docs/STATUTS_WORKFLOW.md)
 
 Les documents privés fournis ne sont pas inclus dans le dépôt. L'application n'est pas hébergée par GitHub et ne réalise ni virements bancaires, ni encaissements en ligne, ni signatures électroniques.

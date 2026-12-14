@@ -153,24 +153,19 @@ class AllocationAdmin(ReadOnlyAdmin):
     list_display=("payment","due","amount")
 
 @admin.register(StatusChange,site=site)
-class StatusAdmin(RoleAdmin):
-    view_roles=ADMINISTRATION|FINANCE
-    edit_roles={PRESIDENT}
-    list_display=("member","previous","target","decision","effective")
-    list_filter=("decision","target")
-    readonly_fields=("member","previous","target","reason","requested","effective","decision")
-    actions=("approve","refuse")
-    def has_add_permission(self,request): return False
-    def has_change_permission(self,request,obj=None):
-        return super().has_change_permission(request,obj) and (obj is None or obj.decision=="pending")
-    @admin.action(description="Appliquer après décision du bureau")
-    def approve(self,request,queryset): self.run_action(request,queryset,approve_status)
-    @admin.action(description="Refuser après décision du bureau")
-    def refuse(self,request,queryset):
-        for obj in queryset.filter(decision="pending"):
-            if not obj.decision_reference:
-                self.message_user(request,"Référence de décision requise.",level=messages.ERROR);continue
-            obj.decision="refused";obj.save(update_fields=["decision"]);audit(request.user,"status.refused",obj)
+class StatusAdmin(ReadOnlyAdmin):
+    view_roles=BOARD
+    list_display=("member","previous","target","origin","decision","effective","workflow")
+    list_filter=("decision","target","origin")
+    readonly_fields=("workflow",)
+    @admin.display(description="Dossier")
+    def workflow(self,obj):
+        return format_html('<a href="{}">Ouvrir le dossier et les votes</a>',reverse("status_case",args=[obj.pk]))
+
+@admin.register(ContributionReminder,site=site)
+class ContributionReminderAdmin(ReadOnlyAdmin):
+    view_roles=BOARD
+    list_display=("member","sent_on","reference","recorded_by")
 
 @admin.register(Aid,site=site)
 class AidAdmin(RoleAdmin):
@@ -350,11 +345,12 @@ class ResolutionAdmin(RoleAdmin):
 class MandateAdmin(RoleAdmin):
     view_roles=ADMINISTRATION|{VICE}
     edit_roles={PRESIDENT}
-    list_display=("role","member","start","end","reference")
+    list_display=("role","member","start","end","terminated_on","reference")
+    readonly_fields=("terminated_on",)
     def has_add_permission(self,request):
         return request.user.is_superuser
     def has_change_permission(self,request,obj=None):
-        return request.user.is_superuser
+        return request.user.is_superuser and (obj is None or obj.terminated_on is None)
     def save_model(self,request,obj,form,change):
         super().save_model(request,obj,form,change)
         user=obj.member.user

@@ -166,17 +166,25 @@ def reconcile(line_id, entry_id, actor):
     audit(actor,"bank.reconciled",line,entry=entry.pk)
     return line
 
+def unpaid_at(due,as_of):
+    paid=due.allocations.filter(payment__date__lte=as_of,payment__state="validated").aggregate(s=Sum("amount"))["s"] or ZERO
+    return max(ZERO,due.amount-paid)
+
+def aid_wait(member,as_of):
+    last_change=member.changes.filter(decision="approved",target=MemberType.ACTIVE,effective__lte=as_of).order_by("-effective","-pk").first()
+    annual=list(member.dues.filter(kind="monthly",period__year=as_of.year))
+    annual_paid=len(annual)==12 and all(unpaid_at(d,as_of)==ZERO for d in annual)
+    delay=(3 if member.initial_kind==MemberType.ACTIVE else 6) if last_change else (3 if annual_paid else 6)
+    return (last_change.effective if last_change else member.joined),delay,last_change
+
 def aid_eligibility(aid):
     member = aid.member
     as_of = aid.date
     p = policy_for(as_of.year)
     reasons = []
-    if not member.active or member_kind_at(member,as_of) != MemberType.ACTIVE:
+    if not member.active or member.kind != MemberType.ACTIVE or member_kind_at(member,as_of) != MemberType.ACTIVE:
         reasons.append("Membre non actif à la date de demande.")
-    def unpaid_at(due):
-        paid=due.allocations.filter(payment__date__lte=as_of,payment__state="validated").aggregate(s=Sum("amount"))["s"] or ZERO
-        return max(ZERO,due.amount-paid)
-    if any(unpaid_at(d)>ZERO for d in member.dues.filter(deadline__lte=as_of)):
+    if any(unpaid_at(d,as_of)>ZERO for d in member.dues.filter(deadline__lte=as_of)):
         reasons.append("Cotisations échues impayées.")
     # Absence de données ne signifie pas absence de dettes.
     cursor = member.joined.replace(day=1)
@@ -189,18 +197,14 @@ def aid_eligibility(aid):
                 reasons.append("Historique des échéances incomplet : contrôle du trésorier requis.")
                 break
         cursor = add_months(cursor,1)
-    last_change = member.changes.filter(decision="approved",target=MemberType.ACTIVE,effective__lte=as_of).order_by("-effective").first()
-    annual = list(member.dues.filter(kind="monthly",period__year=as_of.year))
-    annual_paid = len(annual) == 12 and all(unpaid_at(d) == ZERO for d in annual)
-    delay = (3 if member.initial_kind == MemberType.ACTIVE else 6) if last_change else (3 if annual_paid else 6)
-    start = last_change.effective if last_change else member.joined
+    start,delay,last_change=aid_wait(member,as_of)
     if as_of < add_months(start,delay):
         reasons.append(f"Délai de carence de {delay} mois non atteint.")
     elif last_change:
         for i in range(delay):
             month = add_months(start.replace(day=1),i)
             due = member.dues.filter(kind="monthly",period=month).first()
-            if not due or unpaid_at(due) > ZERO:
+            if not due or unpaid_at(due,as_of) > ZERO:
                 reasons.append("Mois de cotisation active complète non justifiés.")
                 break
     prior = member.aids.filter(date__year=as_of.year,state__in=["approved","paid"]).exclude(pk=aid.pk).aggregate(s=Sum("approved_amount"))["s"] or ZERO
@@ -234,6 +238,9 @@ def disburse_aid(pk, actor):
     aid = Aid.objects.select_for_update().get(pk=pk)
     if aid.state != "approved":
         raise ValidationError("Approbation préalable obligatoire.")
+    member=Member.objects.select_for_update().get(pk=aid.member_id)
+    if not member.active or member.kind!=MemberType.ACTIVE:
+        raise ValidationError("Le versement exige un statut actif en cours.")
     today = timezone.localdate()
     open_year(today)
     p = Policy.objects.select_for_update().get(pk=policy_for(today.year).pk)
@@ -294,37 +301,10 @@ def repay_loan(pk, amount, day, label, actor):
     audit(actor,"loan.repaid",loan,entry=entry.pk)
     return entry
 
-@transaction.atomic
-def approve_status(pk, actor):
-    require(actor,{PRESIDENT})
-    change = StatusChange.objects.select_for_update().get(pk=pk)
-    member = Member.objects.select_for_update().get(pk=change.member_id)
-    today = timezone.localdate()
-    if change.decision != "pending" or not member.active or not change.decision_reference.strip():
-        raise ValidationError("Décision du bureau requise.")
-    if change.previous != member.kind or {change.previous,change.target} != {MemberType.ACTIVE,MemberType.VOLUNTEER}:
-        raise ValidationError("Parcours de changement incompatible.")
-    history = member.changes.filter(decision="approved")
-    if change.target == MemberType.ACTIVE:
-        if total_due(member,today)>ZERO:
-            raise ValidationError("Régularisez les cotisations échues.")
-        if history.filter(target=MemberType.ACTIVE).exists() and today < add_months(member.status_since,24):
-            raise ValidationError("Délai de stabilité de deux ans non atteint.")
-    if change.target == MemberType.VOLUNTEER:
-        # Des échéances futures déjà réglées nécessitent une décision de régularisation manuelle.
-        future = member.dues.filter(kind="monthly",period__gt=today.replace(day=1))
-        if any(d.paid for d in future):
-            raise ValidationError("Des cotisations futures sont déjà réglées : régularisation nécessaire.")
-        future.delete()
-    change.effective=today
-    change.decision="approved"
-    change.save(update_fields=["effective","decision"])
-    member.kind=change.target
-    member.status_since=today
-    member.save(update_fields=["kind","status_since"])
-    audit(actor,"member.status_changed",change,reference=change.decision_reference)
-    notify(member,f"status-{pk}-approved","Votre changement de statut a été enregistré.")
-    return change
+def approve_status(pk,actor):
+    # Point d'entrée conservé ; le service exige désormais un vote nominatif complet.
+    from .status_workflow import decide_status
+    return decide_status(pk,actor,approve=True)
 
 @transaction.atomic
 def approve_admission(pk, actor):

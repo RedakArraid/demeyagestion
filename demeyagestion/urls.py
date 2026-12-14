@@ -1,6 +1,6 @@
 from django.urls import path
 from django.contrib.auth import views as auth
-from gestion import views
+from gestion import views, status_views
 from gestion.admin import site
 
 urlpatterns=[
@@ -37,5 +37,10 @@ urlpatterns=[
     path("documents-publics/<int:pk>/",views.public_document,name="public_document"),
     path("rapports/budget/<int:year>.pdf",views.budget_report,name="budget_report"),
     path("espace/attestation.pdf",views.membership_certificate,name="membership_certificate"),
+    path("statuts/",status_views.cases,name="status_cases"),
+    path("statuts/proposer/",status_views.propose,name="status_propose"),
+    path("statuts/rappel/",status_views.reminder,name="status_reminder"),
+    path("statuts/rappel/<int:pk>/signaler/",status_views.signal,name="status_signal"),
+    path("statuts/<int:pk>/",status_views.case,name="status_case"),
     path("gestion/",site.urls),
 ]

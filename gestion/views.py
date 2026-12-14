@@ -24,6 +24,7 @@ from .models import *
 from .permissions import roles, can, FINANCE, ADMINISTRATION, PRESIDENT, SECRETARY, VICE
 from .services import (total_due,balance,reconcile,repay_loan,reverse_entry,audit,aid_eligibility)
 from .forms import AdmissionForm, PaymentForm, AidForm, LoanForm, StatusForm, ProfileForm, ReconcileForm, RepayForm, ReverseForm, DonationForm, FamilyEventForm
+from .status_workflow import status_summary, submit_status_change
 from .reports import financial_pdf, activity_pdf, financial_data, make_pdf, money, budget_pdf
 
 def home(request):
@@ -82,11 +83,12 @@ def dashboard(request):
         year=checked_year(int(request.GET.get("annee",today.year)))
     except (ValueError,TypeError,Http404):
         year=today.year
-    context={"member":member,"roles":user_roles,"finance":bool(user_roles&FINANCE),
+    context={"member":member,"roles":user_roles,"board_access":bool(user_roles&{PRESIDENT,SECRETARY,VICE,"treasurer"}),"finance":bool(user_roles&FINANCE),
         "administration":bool(user_roles&ADMINISTRATION),"report_activity":bool(user_roles&{PRESIDENT,SECRETARY,VICE}),
         "year":year,"years":range(2025,max(today.year+2,2028)),"months":range(1,13)}
     if member:
         context["can_declare_payment"]=may_declare_dues(member)
+        context["status_info"]=status_summary(member)
         dues=member.dues.filter(period__year=year).prefetch_related("allocations")
         context.update(dues=dues,paid=sum((d.paid for d in dues),ZERO),outstanding=total_due(member,today),
             payments=member.payments.all().order_by("-created")[:15],aids=member.aids.all().order_by("-date")[:10],
@@ -130,16 +132,19 @@ def member_action(request,kind):
     kwargs={"member":member} if kind=="status" else {"instance":member} if kind=="profile" else {}
     form=form_cls(request.POST or None,request.FILES or None,**kwargs)
     if request.method=="POST" and form.is_valid():
+        if kind=="status":
+            try:
+                submit_status_change(member.pk,request.user,form.cleaned_data["target"],form.cleaned_data["reason"])
+            except ValidationError as exc:
+                form.add_error(None," ; ".join(exc.messages))
+                return render(request,"form.html",{"title":title,"form":form})
+            messages.success(request,"Votre demande a été transmise au bureau. Votre statut actuel est inchangé jusqu’à la décision.")
+            return redirect("dashboard")
         obj=form.save(commit=False)
         if kind!="profile":
             obj.member=member
         if kind=="donation":
             obj.purpose="donation"
-        if kind=="status":
-            if member.changes.filter(decision="pending").exists():
-                form.add_error(None,"Une demande est déjà en attente.")
-                return render(request,"form.html",{"title":title,"form":form})
-            obj.previous=member.kind
         obj.save()
         audit(request.user,"member."+kind,obj)
         if kind in ("payment","donation"):
