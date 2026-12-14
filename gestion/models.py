@@ -1,0 +1,326 @@
+import uuid
+from decimal import Decimal
+from django.conf import settings
+from django.core.exceptions import ValidationError
+from django.core.validators import MinValueValidator, MaxValueValidator
+from django.db import models
+from django.utils import timezone
+from .validators import private_file
+
+ZERO = Decimal("0.00")
+POS = [MinValueValidator(Decimal("0.01"))]
+NONNEG = [MinValueValidator(ZERO)]
+
+class MemberType(models.TextChoices):
+    ACTIVE = "active", "Actif"
+    VOLUNTEER = "volunteer", "Bénévole"
+    ASSOCIATE = "associate", "Associé"
+    HONOR = "honor", "Honneur"
+    BENEFACTOR = "benefactor", "Bienfaiteur"
+
+class Member(models.Model):
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="member")
+    number = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    first_name = models.CharField("Prénom", max_length=100)
+    last_name = models.CharField("Nom", max_length=100)
+    kind = models.CharField("Type", max_length=16, choices=MemberType.choices, default=MemberType.ACTIVE)
+    initial_kind = models.CharField("Type initial", max_length=16, choices=MemberType.choices, default=MemberType.ACTIVE)
+    joined = models.DateField("Date d'adhésion", default=timezone.localdate)
+    status_since = models.DateField("Statut depuis", default=timezone.localdate)
+    active = models.BooleanField("Adhésion en cours", default=True)
+    left_on = models.DateField("Fin d'adhésion", null=True, blank=True)
+    phone = models.CharField("Téléphone", max_length=30, blank=True)
+    related_member = models.ForeignKey("self", on_delete=models.PROTECT, null=True, blank=True)
+    photo = models.ImageField(upload_to="private/portraits/", blank=True, validators=[private_file])
+    class Meta:
+        ordering = ["last_name", "first_name"]
+        verbose_name = "adhérent"
+    @property
+    def code(self):
+        return "DEM-" + self.number.hex.upper()
+    def __str__(self):
+        return f"{self.first_name} {self.last_name}"
+    def clean(self):
+        if self.status_since < self.joined:
+            raise ValidationError("La date de statut précède l'adhésion.")
+        if self.left_on and self.left_on < self.joined:
+            raise ValidationError("La fin précède l'adhésion.")
+        if self.active and self.left_on:
+            raise ValidationError("Une adhésion terminée ne peut pas être active.")
+        if self.kind == MemberType.ASSOCIATE and not self.related_member_id:
+            raise ValidationError("Un membre associé doit être rattaché à un membre.")
+
+class Admission(models.Model):
+    first_name = models.CharField("Prénom", max_length=100)
+    last_name = models.CharField("Nom", max_length=100)
+    email = models.EmailField()
+    phone = models.CharField("Téléphone", max_length=30, blank=True)
+    kind = models.CharField(max_length=16, choices=[("active", "Actif"), ("volunteer", "Bénévole")])
+    message = models.TextField("Motivation", blank=True, max_length=2000)
+    consent = models.BooleanField("Information relative aux données acceptée")
+    created = models.DateTimeField(auto_now_add=True)
+    decision = models.CharField(max_length=20, choices=[("pending","En attente"),("approved","Acceptée"),("refused","Refusée")], default="pending")
+    decision_reference = models.CharField(max_length=250, blank=True)
+    member = models.OneToOneField(Member, on_delete=models.PROTECT, null=True, blank=True)
+    def __str__(self):
+        return f"{self.first_name} {self.last_name}"
+
+class Policy(models.Model):
+    year = models.PositiveIntegerField(unique=True, validators=[MinValueValidator(2025), MaxValueValidator(2100)])
+    monthly = models.DecimalField(max_digits=9, decimal_places=2, default=Decimal("20.00"), validators=POS)
+    admission_fee = models.DecimalField(max_digits=9, decimal_places=2, default=Decimal("15.00"), validators=NONNEG)
+    activity_share = models.PositiveSmallIntegerField(default=70, validators=[MaxValueValidator(100)])
+    annual_aid_cap = models.DecimalField(max_digits=9, decimal_places=2, default=Decimal("250.00"), validators=NONNEG)
+    reserve_floor = models.DecimalField(max_digits=9, decimal_places=2, default=ZERO, validators=NONNEG)
+    decision_reference = models.CharField(max_length=250, blank=True)
+    def __str__(self):
+        return str(self.year)
+
+class StatusChange(models.Model):
+    member = models.ForeignKey(Member, on_delete=models.PROTECT, related_name="changes")
+    previous = models.CharField(max_length=16, choices=MemberType.choices)
+    target = models.CharField(max_length=16, choices=MemberType.choices)
+    requested = models.DateTimeField(auto_now_add=True)
+    effective = models.DateField(null=True, blank=True)
+    decision = models.CharField(max_length=16, choices=[("pending","En attente"),("approved","Validé"),("refused","Refusé")], default="pending")
+    decision_reference = models.CharField(max_length=250, blank=True)
+    reason = models.TextField(blank=True, max_length=2000)
+    def __str__(self):
+        return f"{self.member} : {self.get_target_display()}"
+
+class Due(models.Model):
+    member = models.ForeignKey(Member, on_delete=models.PROTECT, related_name="dues")
+    period = models.DateField("Mois de cotisation (1er jour)")
+    kind = models.CharField(max_length=12, choices=[("monthly","Cotisation"),("admission","Adhésion")], default="monthly")
+    amount = models.DecimalField(max_digits=9, decimal_places=2, validators=POS)
+    deadline = models.DateField()
+    class Meta:
+        ordering = ["period", "kind"]
+        constraints = [models.UniqueConstraint(fields=["member","period","kind"], name="unique_due_period")]
+    @property
+    def paid(self):
+        return self.allocations.aggregate(total=models.Sum("amount"))["total"] or ZERO
+    @property
+    def outstanding(self):
+        return max(ZERO, self.amount - self.paid)
+    def clean(self):
+        if self.period.day != 1:
+            raise ValidationError("Le mois doit être représenté par son premier jour.")
+    def __str__(self):
+        return f"{self.member} – {self.get_kind_display()} {self.period:%m/%Y}"
+
+class Activity(models.Model):
+    title = models.CharField("Titre", max_length=180)
+    description = models.TextField()
+    category = models.CharField(max_length=20, choices=[("solidarity","Solidarité"),("sport","Sport"),("social","Cohésion"),("education","Éducation"),("other","Autre")])
+    date = models.DateField()
+    location = models.CharField(max_length=200, blank=True)
+    responsible = models.ForeignKey(Member, on_delete=models.PROTECT, null=True, blank=True)
+    budget = models.DecimalField(max_digits=11, decimal_places=2, default=ZERO, validators=NONNEG)
+    beneficiaries = models.PositiveIntegerField(default=0)
+    published = models.BooleanField(default=False)
+    completed = models.BooleanField(default=False)
+    donation_url = models.URLField(blank=True)
+    class Meta:
+        ordering = ["-date"]
+        verbose_name_plural = "activités"
+    def __str__(self):
+        return self.title
+
+class ActivityPhoto(models.Model):
+    activity = models.ForeignKey(Activity, on_delete=models.PROTECT, related_name="photos")
+    image = models.ImageField(upload_to="private/activities/", validators=[private_file])
+    caption = models.CharField(max_length=200, blank=True)
+    consent_confirmed = models.BooleanField("Autorisation de publication vérifiée", default=False)
+    def __str__(self):
+        return self.caption or str(self.activity)
+
+class Attendance(models.Model):
+    activity = models.ForeignKey(Activity, on_delete=models.PROTECT, related_name="attendance")
+    member = models.ForeignKey(Member, on_delete=models.PROTECT)
+    present = models.BooleanField(default=False)
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["activity","member"], name="unique_activity_attendance")]
+
+class Payment(models.Model):
+    member = models.ForeignKey(Member, on_delete=models.PROTECT, related_name="payments")
+    amount = models.DecimalField(max_digits=11, decimal_places=2, validators=POS)
+    date = models.DateField(default=timezone.localdate)
+    method = models.CharField(max_length=15, choices=[("transfer","Virement"),("cash","Espèces"),("card","Carte"),("other","Autre")])
+    reference = models.CharField(max_length=120, blank=True)
+    note = models.TextField(blank=True, max_length=1000)
+    proof = models.FileField(upload_to="private/payments/", blank=True, validators=[private_file])
+    state = models.CharField(max_length=12, choices=[("pending","En attente"),("validated","Validé"),("refused","Refusé")], default="pending")
+    created = models.DateTimeField(auto_now_add=True)
+    reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True)
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    def __str__(self):
+        return f"{self.member} – {self.amount} € ({self.date})"
+
+class Allocation(models.Model):
+    payment = models.ForeignKey(Payment, on_delete=models.PROTECT, related_name="allocations")
+    due = models.ForeignKey(Due, on_delete=models.PROTECT, related_name="allocations")
+    amount = models.DecimalField(max_digits=11, decimal_places=2, validators=POS)
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["payment","due"], name="unique_payment_allocation")]
+
+class Aid(models.Model):
+    member = models.ForeignKey(Member, on_delete=models.PROTECT, related_name="aids")
+    kind = models.CharField(max_length=16, choices=[("marriage","Mariage"),("birth","Naissance"),("death","Décès"),("hardship","Maladie ou précarité"),("emergency","Urgence")])
+    date = models.DateField(default=timezone.localdate)
+    amount_requested = models.DecimalField(max_digits=9, decimal_places=2, validators=POS)
+    note = models.TextField(blank=True, max_length=2000)
+    proof = models.FileField(upload_to="private/aids/", blank=True, validators=[private_file])
+    state = models.CharField(max_length=12, choices=[("pending","En attente"),("approved","Approuvée"),("refused","Refusée"),("paid","Versée")], default="pending")
+    approved_amount = models.DecimalField(max_digits=9, decimal_places=2, default=ZERO, validators=NONNEG)
+    decision_reference = models.CharField(max_length=250, blank=True)
+    exceptional = models.BooleanField("Dérogation votée", default=False)
+    def __str__(self):
+        return f"{self.member} – {self.get_kind_display()}"
+
+class Loan(models.Model):
+    member = models.ForeignKey(Member, on_delete=models.PROTECT, related_name="loans")
+    requested = models.DecimalField(max_digits=11, decimal_places=2, validators=POS)
+    reason = models.TextField(max_length=2000)
+    date = models.DateField(default=timezone.localdate)
+    state = models.CharField(max_length=12, choices=[("pending","En attente"),("approved","Approuvé"),("refused","Refusé"),("paid","Décaissé"),("closed","Soldé")], default="pending")
+    approved_amount = models.DecimalField(max_digits=11, decimal_places=2, default=ZERO, validators=NONNEG)
+    decision_reference = models.CharField(max_length=250, blank=True)
+    agreement = models.FileField(upload_to="private/loans/", blank=True, validators=[private_file])
+    @property
+    def outstanding(self):
+        totals = self.entries.values("category").annotate(total=models.Sum("amount"))
+        d = {r["category"]: r["total"] for r in totals}
+        return d.get("loan_out", ZERO) - d.get("loan_in", ZERO)
+    def __str__(self):
+        return f"{self.member} – {self.requested} €"
+
+class LoanInstallment(models.Model):
+    loan = models.ForeignKey(Loan, on_delete=models.PROTECT, related_name="installments")
+    deadline = models.DateField()
+    amount = models.DecimalField(max_digits=11, decimal_places=2, validators=POS)
+
+class LedgerEntry(models.Model):
+    INCOME = {"dues","donation","grant","loan_in","other_in","opening"}
+    CATEGORIES = [("dues","Adhésions et cotisations"),("donation","Don"),("grant","Subvention"),("loan_in","Remboursement de prêt"),("other_in","Autre recette"),("opening","Solde initial positif"),("activity","Activité"),("aid","Aide"),("bank_fee","Frais bancaires"),("operations","Fonctionnement"),("loan_out","Prêt accordé"),("other_out","Autre sortie"),("reversal","Contrepassation")]
+    date = models.DateField()
+    direction = models.CharField(max_length=3, choices=[("in","Entrée"),("out","Sortie")])
+    category = models.CharField(max_length=20, choices=CATEGORIES)
+    amount = models.DecimalField(max_digits=11, decimal_places=2, validators=POS)
+    label = models.CharField(max_length=250)
+    member = models.ForeignKey(Member, on_delete=models.PROTECT, null=True, blank=True)
+    activity = models.ForeignKey(Activity, on_delete=models.PROTECT, null=True, blank=True, related_name="entries")
+    payment = models.OneToOneField(Payment, on_delete=models.PROTECT, null=True, blank=True, related_name="entry")
+    aid = models.OneToOneField(Aid, on_delete=models.PROTECT, null=True, blank=True)
+    loan = models.ForeignKey(Loan, on_delete=models.PROTECT, null=True, blank=True, related_name="entries")
+    reverses = models.OneToOneField("self", on_delete=models.PROTECT, null=True, blank=True, related_name="reversal")
+    proof = models.FileField(upload_to="private/ledger/", blank=True, validators=[private_file])
+    recorded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    created = models.DateTimeField(auto_now_add=True)
+    class Meta:
+        ordering = ["-date", "-pk"]
+        verbose_name = "écriture financière"
+    def clean(self):
+        if self.category != "reversal" and self.direction != ("in" if self.category in self.INCOME else "out"):
+            raise ValidationError("Sens incompatible avec la catégorie.")
+        if self.category in {"loan_in", "loan_out"} and not self.loan_id:
+            raise ValidationError("Associez le prêt.")
+        if self.loan_id and self.category not in {"loan_in","loan_out"}:
+            raise ValidationError("Catégorie de prêt requise.")
+        if self.category == "dues" and not self.payment_id:
+            raise ValidationError("Validez une déclaration de paiement.")
+        if self.category == "aid" and not self.aid_id:
+            raise ValidationError("Validez une demande d'aide.")
+        if self.category == "reversal" and not self.reverses_id:
+            raise ValidationError("Écriture d'origine requise.")
+    def save(self, *args, **kwargs):
+        if self.pk:
+            raise ValidationError("Écriture validée : correction par contrepassation.")
+        self.full_clean()
+        return super().save(*args, **kwargs)
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Écriture financière non supprimable.")
+    def __str__(self):
+        return f"{self.date} – {self.label} – {self.amount} €"
+
+class BankLine(models.Model):
+    date = models.DateField()
+    label = models.CharField(max_length=250)
+    amount = models.DecimalField("Montant signé", max_digits=11, decimal_places=2)
+    reference = models.CharField(max_length=150, unique=True)
+    entry = models.OneToOneField(LedgerEntry, on_delete=models.PROTECT, null=True, blank=True)
+    reconciled_at = models.DateTimeField(null=True, blank=True)
+    reconciled_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True)
+    def __str__(self):
+        return f"{self.date} – {self.label} – {self.amount} €"
+
+class Meeting(models.Model):
+    title = models.CharField(max_length=180)
+    date = models.DateTimeField()
+    kind = models.CharField(max_length=12, choices=[("monthly","Mensuelle"),("ordinary","AG ordinaire"),("extra","AG extraordinaire"),("board","Bureau")])
+    location = models.CharField(max_length=200, blank=True)
+    agenda = models.TextField()
+    minutes = models.TextField(blank=True)
+    invitation_date = models.DateField(null=True, blank=True)
+    def __str__(self):
+        return self.title
+
+class MeetingAttendance(models.Model):
+    meeting = models.ForeignKey(Meeting, on_delete=models.PROTECT)
+    member = models.ForeignKey(Member, on_delete=models.PROTECT)
+    present = models.BooleanField(default=False)
+    proxy_to = models.ForeignKey(Member, on_delete=models.PROTECT, null=True, blank=True, related_name="proxies")
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["meeting","member"], name="unique_meeting_attendance")]
+
+class Resolution(models.Model):
+    meeting = models.ForeignKey(Meeting, on_delete=models.PROTECT, related_name="resolutions")
+    title = models.CharField(max_length=180)
+    text = models.TextField()
+    for_votes = models.PositiveIntegerField(default=0)
+    against_votes = models.PositiveIntegerField(default=0)
+    abstentions = models.PositiveIntegerField(default=0)
+    outcome = models.CharField(max_length=12, choices=[("pending","À voter"),("approved","Adoptée"),("refused","Rejetée")], default="pending")
+    def __str__(self):
+        return self.title
+
+class Mandate(models.Model):
+    member = models.ForeignKey(Member, on_delete=models.PROTECT)
+    role = models.CharField(max_length=20, choices=[("president","Président"),("vice_president","Vice-président"),("secretary","Secrétaire"),("treasurer","Trésorier"),("community","Community Manager")])
+    start = models.DateField()
+    end = models.DateField()
+    reference = models.CharField(max_length=250)
+    def clean(self):
+        if self.end <= self.start:
+            raise ValidationError("Fin postérieure au début requise.")
+        if self.role in ("president","treasurer") and self.member.kind != MemberType.ACTIVE:
+            raise ValidationError("Fonction réservée aux membres actifs.")
+        if self.role in ("vice_president","secretary") and self.member.kind not in (MemberType.ACTIVE, MemberType.VOLUNTEER):
+            raise ValidationError("Type de membre incompatible.")
+    def __str__(self):
+        return f"{self.get_role_display()} – {self.member}"
+
+class Audit(models.Model):
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True)
+    action = models.CharField(max_length=80)
+    object_type = models.CharField(max_length=80)
+    object_id = models.CharField(max_length=80)
+    details = models.JSONField(default=dict, blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+    class Meta:
+        ordering = ["-created"]
+
+class Notification(models.Model):
+    member = models.ForeignKey(Member, on_delete=models.PROTECT, related_name="notifications")
+    message = models.CharField(max_length=300)
+    key = models.CharField(max_length=160, unique=True)
+    created = models.DateTimeField(auto_now_add=True)
+    read = models.BooleanField(default=False)
+
+class FiscalClose(models.Model):
+    year = models.PositiveIntegerField(unique=True)
+    date = models.DateTimeField(auto_now_add=True)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    reference = models.CharField(max_length=250)
+    def __str__(self):
+        return f"Clôture {self.year}"

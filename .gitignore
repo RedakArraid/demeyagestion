@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+*.sqlite3
+media/
+staticfiles/
+private/
+*.xlsx
+*.csv
+*.pdf
+!tests/fixtures/*.csv
+.pytest_cache/
