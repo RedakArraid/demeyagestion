@@ -220,8 +220,12 @@ class GestionTests(TestCase):
         self.assertEqual(e.activity,a)
         self.assertEqual(a.raised,D("40"))
         self.assertContains(self.client.get(reverse("activity",args=[a.pk])),"dons nets confirmés")
-        reverse_entry(e.pk,self.admin,"Correction test")
-        self.assertEqual(a.raised,ZERO)
+        with self.assertRaises(ValidationError):
+            reverse_entry(e.pk,self.admin,"Correction test")
+        other=LedgerEntry.objects.create(date=self.today,direction="in",category="donation",amount=D("10"),label="Don externe",activity=a,recorded_by=self.admin)
+        self.assertEqual(a.raised,D("50"))
+        reverse_entry(other.pk,self.admin,"Correction test")
+        self.assertEqual(a.raised,D("40"))
     def test_public_document_requires_both_flags(self):
         d=PublicDocument.objects.create(title="Document vérifié",file="private/public_documents/test.pdf",published=True,reviewed_for_publication=True)
         hidden=PublicDocument.objects.create(title="Document réservé",file="private/public_documents/hidden.pdf",published=True)
