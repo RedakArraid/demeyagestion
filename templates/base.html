@@ -11,7 +11,7 @@
 <a href="{% url 'home' %}" class="brand"><img src="{% static 'logo.webp' %}" alt="Logo de l'association" width="64" height="48"><span>DÈMÈYA<small>L'entraide dans la fraternité</small></span></a>
 <nav aria-label="Navigation principale">
 <a href="{% url 'home' %}#missions">Nos missions</a><a href="{% url 'activities' %}">Activités</a>
-<a href="{% url 'admission' %}">Adhérer</a>
+<a href="{% url 'public_documents' %}">Documents</a><a href="{% url 'admission' %}">Adhérer</a>
 {% if association.donation_url %}<a href="{{ association.donation_url }}" rel="noopener noreferrer">Faire un don</a>{% else %}<a href="{% url 'home' %}#dons">Faire un don</a>{% endif %}
 {% if user.is_authenticated %}<a class="button small" href="{% url 'dashboard' %}">Mon espace</a>
 <form method="post" action="{% url 'logout' %}" class="inline">{% csrf_token %}<button class="link-button" type="submit">Déconnexion</button></form>

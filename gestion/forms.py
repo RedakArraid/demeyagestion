@@ -1,7 +1,7 @@
 from decimal import Decimal
 from django import forms
 from django.utils import timezone
-from .models import Admission, Payment, Aid, Loan, StatusChange, MemberType, Member, BankLine, LedgerEntry
+from .models import Admission, Payment, Aid, Loan, StatusChange, MemberType, Member, BankLine, LedgerEntry, Activity, FamilyEvent
 
 class AdmissionForm(forms.ModelForm):
     consent = forms.BooleanField(required=True,label="J'ai lu les informations sur le traitement de mes données.")
@@ -71,3 +71,19 @@ class RepayForm(forms.Form):
 
 class ReverseForm(forms.Form):
     reason=forms.CharField(label="Motif de la contrepassation",max_length=250)
+
+class DonationForm(PaymentForm):
+    class Meta(PaymentForm.Meta):
+        fields=PaymentForm.Meta.fields+["activity"]
+        labels={**PaymentForm.Meta.labels,"activity":"Campagne soutenue (facultatif)"}
+    def __init__(self,*args,**kwargs):
+        super().__init__(*args,**kwargs)
+        self.instance.purpose="donation"
+        self.fields["activity"].queryset=Activity.objects.filter(published=True)
+
+class FamilyEventForm(forms.ModelForm):
+    class Meta:
+        model=FamilyEvent
+        fields=["kind","date","note"]
+        widgets={"date":forms.DateInput(attrs={"type":"date"},format="%Y-%m-%d")}
+        labels={"kind":"Événement","date":"Date","note":"Précisions utiles uniquement"}

@@ -33,5 +33,9 @@ urlpatterns=[
     path("finance/rapprocher/",views.finance_action,{"kind":"reconcile"},name="reconcile"),
     path("finance/prets/<int:pk>/rembourser/",views.finance_action,{"kind":"repay"},name="repay"),
     path("finance/ecritures/<int:pk>/corriger/",views.finance_action,{"kind":"reverse"},name="reverse"),
+    path("documents-publics/",views.public_documents,name="public_documents"),
+    path("documents-publics/<int:pk>/",views.public_document,name="public_document"),
+    path("rapports/budget/<int:year>.pdf",views.budget_report,name="budget_report"),
+    path("espace/attestation.pdf",views.membership_certificate,name="membership_certificate"),
     path("gestion/",site.urls),
 ]

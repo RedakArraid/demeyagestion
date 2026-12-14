@@ -105,7 +105,7 @@ def validate_payment(pk, actor):
     if payment.reference and Payment.objects.filter(member=member,reference=payment.reference,state="validated").exists():
         raise ValidationError("Référence déjà utilisée pour ce membre.")
     if payment.purpose == "donation":
-        entry = LedgerEntry.objects.create(date=payment.date,direction="in",category="donation",amount=payment.amount,label="Don déclaré par un membre",member=member,payment=payment,recorded_by=actor)
+        entry = LedgerEntry.objects.create(date=payment.date,direction="in",category="donation",amount=payment.amount,label="Don déclaré par un membre",member=member,activity=payment.activity,payment=payment,recorded_by=actor)
         payment.state="validated"
         payment.reviewed_by=actor
         payment.reviewed_at=timezone.now()

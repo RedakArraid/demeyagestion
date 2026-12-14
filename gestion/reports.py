@@ -11,7 +11,7 @@ from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
 from xml.sax.saxutils import escape
-from .models import LedgerEntry, Activity, Member, Policy, Loan, ZERO
+from .models import LedgerEntry, Activity, Member, Policy, Loan, BudgetLine, ZERO
 from .services import balance
 
 NAVY=colors.HexColor("#102b52")
@@ -107,3 +107,23 @@ def activity_pdf(year):
         spent=a.entries.filter(direction="out").aggregate(s=Sum("amount"))["s"] or ZERO
         rows.append([a.date.strftime("%d/%m/%Y"),a.title,money(a.budget),money(spent),a.beneficiaries])
     return make_pdf(f"Rapport d'activité — {year}",[("Synthèse",f"{activities.count()} activités terminées. Les bénéficiaires peuvent être comptés plusieurs fois."),("Activités réalisées",rows),("Validation","Secrétaire : __________________   Président : __________________")],f"demeya-activites-{year}.pdf")
+
+def budget_pdf(year):
+    plans={(b.category,b.direction):b for b in BudgetLine.objects.filter(year=year)}
+    actual={}
+    for e in LedgerEntry.objects.filter(date__year=year).select_related("reverses"):
+        source=e.reverses if e.category=="reversal" else e
+        if not source:
+            continue
+        key=(source.category,source.direction)
+        actual[key]=actual.get(key,ZERO)+(e.amount if e.category!="reversal" else -e.amount)
+    rows=[["Catégorie","Sens","Prévu","Réalisé net","Écart réalisé - prévu","Décision"]]
+    labels=dict(LedgerEntry.CATEGORIES)
+    for category,direction in sorted(set(plans)|set(actual)):
+        plan=plans.get((category,direction))
+        expected=plan.amount if plan else ZERO
+        done=actual.get((category,direction),ZERO)
+        rows.append([labels[category],"Entrée" if direction=="in" else "Sortie",money(expected),money(done),money(done-expected),plan.decision_reference if plan else "Non prévu"])
+    income=sum((b.amount for b in plans.values() if b.direction=="in"),ZERO)
+    outgoing=sum((b.amount for b in plans.values() if b.direction=="out"),ZERO)
+    return make_pdf(f"Budget prévisionnel — {year}",[("Synthèse",[["Indicateur","Montant"],["Entrées prévues",money(income)],["Sorties prévues",money(outgoing)],["Variation prévue",money(income-outgoing)]]),("Comparaison au journal",rows),("Méthode","Les contrepassations sont réaffectées à la catégorie et au sens d'origine. Le prévisionnel doit être approuvé selon les statuts.")],f"budget-{year}.pdf")

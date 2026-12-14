@@ -23,8 +23,8 @@ from PIL import Image, ImageOps
 from .models import *
 from .permissions import roles, can, FINANCE, ADMINISTRATION, PRESIDENT, SECRETARY, VICE
 from .services import (total_due,balance,reconcile,repay_loan,reverse_entry,audit,aid_eligibility)
-from .forms import AdmissionForm, PaymentForm, AidForm, LoanForm, StatusForm, ProfileForm, ReconcileForm, RepayForm, ReverseForm
-from .reports import financial_pdf, activity_pdf, financial_data, make_pdf, money
+from .forms import AdmissionForm, PaymentForm, AidForm, LoanForm, StatusForm, ProfileForm, ReconcileForm, RepayForm, ReverseForm, DonationForm, FamilyEventForm
+from .reports import financial_pdf, activity_pdf, financial_data, make_pdf, money, budget_pdf
 
 def home(request):
     return render(request,"home.html",{"activities":Activity.objects.filter(published=True)[:6]})
@@ -90,7 +90,7 @@ def dashboard(request):
         context.update(dues=dues,paid=sum((d.paid for d in dues),ZERO),outstanding=total_due(member,today),
             payments=member.payments.all().order_by("-created")[:15],aids=member.aids.all().order_by("-date")[:10],
             loans=member.loans.all().order_by("-date")[:10],changes=member.changes.all().order_by("-requested")[:10],
-            notifications=member.notifications.order_by("-created")[:10])
+            notifications=member.notifications.order_by("-created")[:10],events=member.family_events.all()[:10])
     if context["finance"]:
         context.update(cash=balance(),finance_summary=financial_data(year),
             pending_payments=Payment.objects.filter(state="pending").count(),
@@ -102,6 +102,7 @@ def dashboard(request):
         context.update(member_count=Member.objects.filter(active=True).count(),
             admission_count=Admission.objects.filter(decision="pending").count(),
             aid_count=Aid.objects.filter(state="pending").count(),
+            event_count=FamilyEvent.objects.filter(state="received").count(),
             activity_count=Activity.objects.filter(date__year=year,completed=True).count(),
             meeting_count=Meeting.objects.filter(date__year=year).count())
     return render(request,"dashboard.html",context)
@@ -110,7 +111,7 @@ def dashboard(request):
 @never_cache
 def member_action(request,kind):
     member=own_member(request,True)
-    options={"payment":(PaymentForm,"Déclarer un paiement"),"donation":(PaymentForm,"Déclarer un don déjà effectué"),"aid":(AidForm,"Déclarer un événement / demander une aide"),
+    options={"payment":(PaymentForm,"Déclarer un paiement"),"donation":(DonationForm,"Déclarer un don déjà effectué"),"event":(FamilyEventForm,"Déclarer un événement familial"),"aid":(AidForm,"Demander une aide"),
              "loan":(LoanForm,"Demander un prêt"),"status":(StatusForm,"Demander un changement de statut"),
              "profile":(ProfileForm,"Mon profil")}
     if kind not in options:
@@ -346,3 +347,30 @@ def service_worker(request):
     response=HttpResponse((settings.BASE_DIR/"static"/"sw.js").read_text(encoding="utf-8"),content_type="application/javascript")
     response["Cache-Control"]="no-store"
     return response
+
+@require_safe
+@never_cache
+def public_documents(request):
+    return render(request,"public_documents.html",{"documents":PublicDocument.objects.filter(published=True,reviewed_for_publication=True)})
+
+@require_safe
+@never_cache
+def public_document(request,pk):
+    obj=get_object_or_404(PublicDocument,pk=pk,published=True,reviewed_for_publication=True)
+    try:
+        return FileResponse(obj.file.open("rb"),content_type="application/octet-stream",as_attachment=True,filename=Path(obj.file.name).name)
+    except OSError:
+        raise Http404
+
+@login_required
+@never_cache
+def budget_report(request,year):
+    if not can(request.user,FINANCE):
+        raise PermissionDenied
+    return budget_pdf(checked_year(year))
+
+@login_required
+@never_cache
+def membership_certificate(request):
+    m=own_member(request,True)
+    return make_pdf("Attestation d'adhésion",[("Membre",[["Information","Valeur"],["Nom",str(m)],["Numéro",m.code],["Statut",m.get_kind_display()],["Adhésion depuis",m.joined.strftime("%d/%m/%Y")]]),("Situation","Adhésion en cours à la date d'édition."),("Validation","Signature du représentant : __________________")],"attestation-adhesion.pdf")

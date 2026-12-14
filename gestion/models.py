@@ -124,6 +124,14 @@ class Activity(models.Model):
     published = models.BooleanField(default=False)
     completed = models.BooleanField(default=False)
     donation_url = models.URLField(blank=True)
+    fundraising_goal = models.DecimalField(max_digits=11, decimal_places=2, default=ZERO, validators=NONNEG)
+    fundraising_text = models.TextField(blank=True, max_length=2000)
+    @property
+    def raised(self):
+        entries=self.entries.all()
+        receipts=entries.filter(category="donation",direction="in").aggregate(total=models.Sum("amount"))["total"] or ZERO
+        reversals=LedgerEntry.objects.filter(category="reversal",direction="out",reverses__activity=self,reverses__category="donation").aggregate(total=models.Sum("amount"))["total"] or ZERO
+        return receipts-reversals
     class Meta:
         ordering = ["-date"]
         verbose_name_plural = "activités"
@@ -148,6 +156,7 @@ class Attendance(models.Model):
 class Payment(models.Model):
     purpose = models.CharField(max_length=12, choices=[("dues","Cotisation / adhésion"),("donation","Don")], default="dues")
     member = models.ForeignKey(Member, on_delete=models.PROTECT, related_name="payments")
+    activity = models.ForeignKey(Activity, on_delete=models.PROTECT, null=True, blank=True, related_name="declared_donations")
     amount = models.DecimalField(max_digits=11, decimal_places=2, validators=POS)
     date = models.DateField(default=timezone.localdate)
     method = models.CharField(max_length=15, choices=[("transfer","Virement"),("cash","Espèces"),("card","Carte"),("other","Autre")])
@@ -158,6 +167,9 @@ class Payment(models.Model):
     created = models.DateTimeField(auto_now_add=True)
     reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True)
     reviewed_at = models.DateTimeField(null=True, blank=True)
+    def clean(self):
+        if self.activity_id and self.purpose!="donation":
+            raise ValidationError("Une activité ne peut être associée qu’à un don.")
     def __str__(self):
         return f"{self.member} – {self.amount} € ({self.date})"
 
@@ -349,3 +361,56 @@ class FiscalClose(models.Model):
             return super().save(*args,**kwargs)
     def __str__(self):
         return f"Clôture {self.year}"
+
+class FamilyEvent(models.Model):
+    member=models.ForeignKey(Member,on_delete=models.PROTECT,related_name="family_events")
+    kind=models.CharField(max_length=16,choices=[("marriage","Mariage"),("birth","Naissance"),("death","Décès"),("other","Autre événement")])
+    date=models.DateField(default=timezone.localdate)
+    note=models.TextField(blank=True,max_length=1000)
+    state=models.CharField(max_length=12,choices=[("received","Reçu"),("handled","Traité")],default="received")
+    created=models.DateTimeField(auto_now_add=True)
+    class Meta:
+        ordering=["-created"]
+        verbose_name="événement familial"
+        verbose_name_plural="événements familiaux"
+    def __str__(self):
+        return f"{self.member} – {self.get_kind_display()}"
+
+class PublicDocument(models.Model):
+    title=models.CharField(max_length=180)
+    description=models.TextField(blank=True,max_length=1000)
+    file=models.FileField(upload_to="private/public_documents/",validators=[private_file])
+    published=models.BooleanField(default=False)
+    reviewed_for_publication=models.BooleanField("Document vérifié et publiable sans données privées",default=False)
+    updated=models.DateTimeField(auto_now=True)
+    class Meta:
+        ordering=["title"]
+        verbose_name="document public"
+        verbose_name_plural="documents publics"
+    def __str__(self):
+        return self.title
+
+class BudgetLine(models.Model):
+    year=models.PositiveIntegerField(validators=[MinValueValidator(2025),MaxValueValidator(2100)])
+    category=models.CharField(max_length=20,choices=LedgerEntry.CATEGORIES)
+    direction=models.CharField(max_length=3,choices=[("in","Entrée"),("out","Sortie")])
+    amount=models.DecimalField(max_digits=11,decimal_places=2,validators=NONNEG)
+    decision_reference=models.CharField(max_length=250)
+    note=models.TextField(blank=True,max_length=1000)
+    class Meta:
+        ordering=["year","direction","category"]
+        constraints=[models.UniqueConstraint(fields=["year","category","direction"],name="unique_budget_line")]
+        verbose_name="ligne budgétaire"
+        verbose_name_plural="budget prévisionnel"
+    def clean(self):
+        if self.category=="reversal" or self.direction!=("in" if self.category in LedgerEntry.INCOME else "out"):
+            raise ValidationError("Catégorie budgétaire ou sens incompatible.")
+        if not Policy.objects.filter(year=self.year).exists():
+            raise ValidationError("Créez d'abord la politique de l’exercice.")
+        if FiscalClose.objects.filter(year=self.year).exists():
+            raise ValidationError("Exercice clôturé.")
+    def save(self,*args,**kwargs):
+        self.full_clean()
+        return super().save(*args,**kwargs)
+    def __str__(self):
+        return f"{self.year} – {self.get_category_display()} : {self.amount} €"

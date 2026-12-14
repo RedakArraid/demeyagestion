@@ -136,7 +136,7 @@ class PaymentAdmin(RoleAdmin):
     readonly_fields=("state","created","reviewed_at","reviewed_by","download")
     actions=("approve","refuse")
     def get_readonly_fields(self,request,obj=None):
-        return tuple(self.readonly_fields)+(("member","purpose","amount","date","method","reference","note","proof") if obj else ())
+        return tuple(self.readonly_fields)+(("member","purpose","activity","amount","date","method","reference","note","proof") if obj else ())
     def has_change_permission(self,request,obj=None):
         return super().has_change_permission(request,obj) and (obj is None or obj.state=="pending")
     @admin.display(description="Justificatif sécurisé")
@@ -391,3 +391,28 @@ class CloseAdmin(RoleAdmin):
         super().save_model(request,obj,form,change)
 
 site.register(Notification, type("NotificationAdmin",(ReadOnlyAdmin,),{"view_roles":{PRESIDENT},"list_display":("member","message","created","read")}))
+
+@admin.register(FamilyEvent,site=site)
+class FamilyEventAdmin(RoleAdmin):
+    view_roles=ADMINISTRATION
+    edit_roles=ADMINISTRATION
+    list_display=("member","kind","date","state","created")
+    list_filter=("kind","state")
+    readonly_fields=("member","kind","date","note","created")
+    def has_add_permission(self,request):
+        return False
+
+@admin.register(PublicDocument,site=site)
+class PublicDocumentAdmin(RoleAdmin):
+    view_roles=ADMINISTRATION
+    edit_roles=ADMINISTRATION
+    list_display=("title","published","reviewed_for_publication","updated")
+
+@admin.register(BudgetLine,site=site)
+class BudgetLineAdmin(RoleAdmin):
+    view_roles=FINANCE
+    edit_roles=FINANCE
+    list_display=("year","category","direction","amount","decision_reference")
+    list_filter=("year","direction")
+    def has_change_permission(self,request,obj=None):
+        return super().has_change_permission(request,obj) and (obj is None or not FiscalClose.objects.filter(year=obj.year).exists())
