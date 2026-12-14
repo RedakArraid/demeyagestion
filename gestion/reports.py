@@ -1,0 +1,94 @@
+from io import BytesIO
+from decimal import Decimal
+from django.db.models import Sum
+from django.http import FileResponse
+from django.utils import timezone
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.units import mm
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+from xml.sax.saxutils import escape
+from .models import LedgerEntry, Activity, Member, Policy, Loan, ZERO
+from .services import balance
+
+NAVY=colors.HexColor("#102b52")
+RED=colors.HexColor("#b81f36")
+
+def money(x):
+    return f"{x:,.2f}".replace(","," ").replace(".",",")+" EUR"
+
+def p(text,style):
+    return Paragraph(escape(str(text)),style)
+
+def make_pdf(title, sections, filename):
+    buff=BytesIO()
+    doc=SimpleDocTemplate(buff,pagesize=A4,leftMargin=20*mm,rightMargin=20*mm,topMargin=20*mm,bottomMargin=20*mm)
+    styles=getSampleStyleSheet()
+    styles.add(ParagraphStyle(name="Brand",fontName="Helvetica-Bold",fontSize=19,leading=24,textColor=NAVY))
+    styles.add(ParagraphStyle(name="Cell",fontSize=9,leading=12))
+    elements=[p("DÈMÈYA  |  W932013444",styles["Brand"]),p("L'entraide dans la fraternité",styles["Normal"]),
+              Spacer(1,8*mm),p(title,styles["Heading1"]),
+              p("Édité le "+timezone.localdate().strftime("%d/%m/%Y"),styles["Normal"]),Spacer(1,5*mm)]
+    for heading, data in sections:
+        elements.append(p(heading,styles["Heading2"]))
+        if isinstance(data,str):
+            elements.append(p(data,styles["Normal"]))
+        else:
+            width=doc.width/len(data[0])
+            rows=[[p(x,styles["Cell"]) for x in row] for row in data]
+            t=Table(rows,colWidths=[width]*len(data[0]),repeatRows=1,hAlign="LEFT")
+            t.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#dce8f4")),
+                ("VALIGN",(0,0),(-1,-1),"TOP"),("BOTTOMPADDING",(0,0),(-1,-1),7),
+                ("LINEBELOW",(0,0),(-1,0),0.7,NAVY),
+                ("ROWBACKGROUNDS",(0,1),(-1,-1),[colors.white,colors.HexColor("#f2f5f8")])]))
+            elements.append(t)
+        elements.append(Spacer(1,5*mm))
+    def footer(canvas,document):
+        canvas.setStrokeColor(RED)
+        canvas.line(20*mm,15*mm,A4[0]-20*mm,15*mm)
+        canvas.setFont("Helvetica",8)
+        canvas.drawString(20*mm,10*mm,"Association DÈMÈYA — Document interne")
+        canvas.drawRightString(A4[0]-20*mm,10*mm,str(document.page))
+    doc.build(elements,onFirstPage=footer,onLaterPages=footer)
+    buff.seek(0)
+    return FileResponse(buff,as_attachment=True,filename=filename,content_type="application/pdf")
+
+def financial_data(year):
+    entries=LedgerEntry.objects.filter(date__year=year)
+    opening=balance(LedgerEntry.objects.filter(date__year__lt=year))
+    incoming=entries.filter(direction="in").aggregate(s=Sum("amount"))["s"] or ZERO
+    outgoing=entries.filter(direction="out").aggregate(s=Sum("amount"))["s"] or ZERO
+    categories={k:v for k,v in LedgerEntry.CATEGORIES}
+    breakdown=[(categories.get(row["category"],row["category"]),row["direction"],row["total"])
+        for row in entries.values("category","direction").annotate(total=Sum("amount")).order_by("category")]
+    policy=Policy.objects.filter(year=year).first()
+    end=opening+incoming-outgoing
+    return {"opening":opening,"incoming":incoming,"outgoing":outgoing,"closing":end,
+        "change":incoming-outgoing,"breakdown":breakdown,"policy":policy,
+        "unreconciled":entries.filter(bankline__isnull=True).count(),
+        "loan_out":entries.filter(category="loan_out").aggregate(s=Sum("amount"))["s"] or ZERO,
+        "loan_in":entries.filter(category="loan_in").aggregate(s=Sum("amount"))["s"] or ZERO}
+
+def financial_pdf(year):
+    d=financial_data(year)
+    main=[["Indicateur","Montant"],["Solde antérieur",money(d["opening"])],
+          ["Encaissements",money(d["incoming"])],["Décaissements",money(d["outgoing"])],
+          ["Variation de trésorerie",money(d["change"])],["Solde théorique",money(d["closing"])],
+          ["Prêts versés (inclus dans sorties)",money(d["loan_out"])],
+          ["Remboursements de prêts (inclus dans entrées)",money(d["loan_in"])]]
+    categories=[["Catégorie","Sens","Montant"]]+[[name,"Entrée" if direction=="in" else "Sortie",money(amount)] for name,direction,amount in d["breakdown"]]
+    sections=[("Synthèse de trésorerie",main),("Répartition des mouvements",categories),
+        ("Contrôles",f"{d['unreconciled']} écritures sans rapprochement bancaire. Les mouvements de caisse peuvent être concernés. Ce rapport de trésorerie n'est pas un bilan comptable certifié.")]
+    if d["policy"]:
+        sections.append(("Paramètres votés",f"Activités et aides : {d['policy'].activity_share} %. Réserve : {100-d['policy'].activity_share} %. Seuil de réserve : {money(d['policy'].reserve_floor)}. Le seuil ne vaut pas affectation comptable."))
+    sections.append(("Validation","Trésorier : __________________   Président : __________________"))
+    return make_pdf(f"Rapport financier — {year}",sections,f"demeya-finances-{year}.pdf")
+
+def activity_pdf(year):
+    rows=[["Date","Activité","Budget","Dépenses brutes","Bénéficiaires"]]
+    activities=Activity.objects.filter(date__year=year,completed=True)
+    for a in activities:
+        spent=a.entries.filter(direction="out").aggregate(s=Sum("amount"))["s"] or ZERO
+        rows.append([a.date.strftime("%d/%m/%Y"),a.title,money(a.budget),money(spent),a.beneficiaries])
+    return make_pdf(f"Rapport d'activité — {year}",[("Synthèse",f"{activities.count()} activités terminées. Les bénéficiaires peuvent être comptés plusieurs fois."),("Activités réalisées",rows),("Validation","Secrétaire : __________________   Président : __________________")],f"demeya-activites-{year}.pdf")
