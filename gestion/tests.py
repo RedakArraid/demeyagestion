@@ -110,9 +110,15 @@ class GestionTests(TestCase):
         self.u.is_staff=True;self.u.save()
         Mandate.objects.create(member=self.m,role="treasurer",start=date(self.year,1,1),end=date(self.year,12,31),reference="Test")
         self.assertIn("treasurer",roles(self.u))
+        from .status_workflow import open_status_vote, cast_status_vote
+        Mandate.objects.create(member=self.m2,role="president",start=date(self.year,1,1),end=date(self.year,12,31),reference="Test")
         change=StatusChange.objects.create(member=self.m,previous="active",target="volunteer",decision_reference="Vote test")
+        open_status_vote(change.pk,self.admin)
+        cast_status_vote(change.pk,self.u,"yes")
+        cast_status_vote(change.pk,self.other,"yes")
         approve_status(change.pk,self.admin)
         self.assertNotIn("treasurer",roles(self.u))
+        self.assertEqual(Mandate.objects.get(member=self.m,role="treasurer").terminated_on,self.today)
     def test_member_card_and_financial_pdf(self):
         self.client.force_login(self.u)
         response=self.client.get(reverse("card_pdf"))
