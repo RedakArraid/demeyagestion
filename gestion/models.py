@@ -159,7 +159,7 @@ class Payment(models.Model):
     activity = models.ForeignKey(Activity, on_delete=models.PROTECT, null=True, blank=True, related_name="declared_donations")
     amount = models.DecimalField(max_digits=11, decimal_places=2, validators=POS)
     date = models.DateField(default=timezone.localdate)
-    method = models.CharField(max_length=15, choices=[("transfer","Virement"),("cash","Espèces"),("card","Carte"),("other","Autre")])
+    method = models.CharField(max_length=15, choices=[("transfer","Virement"),("cash","Espèces"),("cheque","Chèque"),("card","Carte bancaire (hors application)"),("helloasso","HelloAsso"),("other","Autre")])
     reference = models.CharField(max_length=120, blank=True)
     note = models.TextField(blank=True, max_length=1000)
     proof = models.FileField(upload_to="private/payments/", blank=True, validators=[private_file])

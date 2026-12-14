@@ -44,7 +44,7 @@ Alternative sans Docker : Python 3.12, environnement virtuel, `pip install -r re
 2. Enregistrez les candidatures, la référence de la décision, puis utilisez l'action d'admission. La création génère un compte individuel ; envoyez le lien de création/réinitialisation via l'action Adhérents. Configurez un SMTP réel au préalable.
 3. Le compte technique superutilisateur crée les mandats du bureau. Les accès métier expirent automatiquement à la fin du mandat et dépendent du statut du membre.
 4. Générez les échéances avec `python manage.py generer_cotisations --year 2026` (préfixez par `docker compose run --rm web` avec Docker).
-5. Les membres déclarent les paiements/dons, le trésorier contrôle les fonds reçus puis valide. L'affectation des cotisations suit les échéances les plus anciennes. Les reçus ne sont pas fiscaux.
+5. Les membres déclarent les règlements hors application (virement, espèces, chèque, carte externe, HelloAsso, autre), le trésorier contrôle les fonds reçus puis valide. L'affectation des cotisations suit les échéances les plus anciennes. Les reçus ne sont pas fiscaux. Le trésorier peut aussi saisir un paiement depuis son administration.
 6. Renseignez les références des décisions collectives pour les aides/prêts ; versements et remboursements sont saisis après exécution réelle, jamais déclenchés automatiquement.
 7. Publiez les activités et leurs photos seulement après vérification des autorisations. Une activité peut porter un appel aux dons, un objectif, une URL de collecte et un montant net confirmé. Les dons ciblés sont comptabilisés après validation du trésorier.
 8. Consultez le tableau de bord, les rapports PDF mensuels/annuels et les journaux CSV/XLSX. Les écritures ne sont pas modifiables depuis l'administration, et seules les corrections ordinaires sont contrepassables par l'interface.
@@ -52,6 +52,12 @@ Alternative sans Docker : Python 3.12, environnement virtuel, `pip install -r re
 9. Les déclarations d’événements familiaux sont distinctes des demandes d’aide et visibles uniquement pour le membre concerné et les responsables administratifs autorisés. Les membres peuvent télécharger leur attestation d’adhésion.
 10. Le budget prévisionnel se saisit par exercice et catégorie avec référence de décision ; son PDF compare les montants votés aux mouvements de trésorerie nets.
 11. Pour rendre un document visible dans le site public, téléversez uniquement une version publique expurgée et activez les deux indicateurs de vérification et de publication. Les documents originaux restent privés.
+
+## Paiements hors application et HelloAsso (facultatif)
+
+Sans aucune configuration, les membres peuvent déclarer leurs règlements externes avec montant, date, moyen, référence, note et justificatif facultatif. Le règlement reste en attente jusqu'au contrôle du trésorier. Aucun débit bancaire n'est initié. Après validation, l'écriture et les affectations sont créées par le service métier existant et le reçu devient disponible. Pour les chèques, attendre l'encaissement effectif. Les justificatifs restent privés.
+
+Pour proposer gratuitement le paiement en ligne via HelloAsso, créer et vérifier le compte de l'association sur https://www.helloasso.com/, puis créer le formulaire de cotisations adéquat. Renseigner son URL HTTPS officielle dans `HELLOASSO_DUES_URL` dans `.env` et recréer le service web (`docker compose up -d --force-recreate web`). Laisser ce champ vide pour désactiver le bouton. Les liens externes ne déclenchent aucune écriture ni transmission de données personnelles ; les membres déclarent ensuite leur paiement. Le montant à déclarer exclut la contribution volontaire à HelloAsso. Le trésorier vérifie la transaction, la référence et les éventuels doublons avant validation. Aucun webhook ni synchronisation API n'est activé, et les remboursements doivent être contrôlés manuellement. Les versements HelloAsso regroupant plusieurs paiements nécessitent une vérification manuelle ; le rapprochement unitaire actuel ne prend pas en charge les versements groupés. Ne pas enregistrer un reversement HelloAsso comme une seconde recette. Les modalités de collecte et la configuration bancaire doivent être validées par DÈMÈYA.
 
 ## Tests
 

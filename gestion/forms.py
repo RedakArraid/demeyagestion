@@ -15,8 +15,14 @@ class PaymentForm(forms.ModelForm):
         fields=["amount","date","method","reference","note","proof"]
         widgets={"date":forms.DateInput(attrs={"type":"date"},format="%Y-%m-%d")}
         labels={"amount":"Montant (€)","date":"Date du paiement","method":"Moyen de paiement",
-            "reference":"Référence du virement ou du paiement","note":"Périodes ou précisions",
+            "reference":"Référence du règlement (facultative)","note":"Périodes ou précisions",
             "proof":"Justificatif (facultatif)"}
+        help_texts={"reference":"Ex. référence du virement, numéro de chèque ou référence de transaction HelloAsso. Ne saisissez jamais votre numéro de carte ni votre code bancaire.",
+                    "note":"Indiquez les mois concernés si utile. Le trésorier contrôle la réception ; l’affectation suit les échéances les plus anciennes.",
+                    "proof":"PDF, JPG, PNG ou WebP, 10 Mo maximum. Masquez les informations bancaires inutiles."}
+    def __init__(self,*args,**kwargs):
+        super().__init__(*args,**kwargs)
+        self.fields["method"].label="Moyen utilisé pour le règlement hors application"
     def clean_date(self):
         day=self.cleaned_data["date"]
         if day>timezone.localdate():

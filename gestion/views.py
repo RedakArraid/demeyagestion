@@ -86,6 +86,7 @@ def dashboard(request):
         "administration":bool(user_roles&ADMINISTRATION),"report_activity":bool(user_roles&{PRESIDENT,SECRETARY,VICE}),
         "year":year,"years":range(2025,max(today.year+2,2028)),"months":range(1,13)}
     if member:
+        context["can_declare_payment"]=may_declare_dues(member)
         dues=member.dues.filter(period__year=year).prefetch_related("allocations")
         context.update(dues=dues,paid=sum((d.paid for d in dues),ZERO),outstanding=total_due(member,today),
             payments=member.payments.all().order_by("-created")[:15],aids=member.aids.all().order_by("-date")[:10],
@@ -107,18 +108,22 @@ def dashboard(request):
             meeting_count=Meeting.objects.filter(date__year=year).count())
     return render(request,"dashboard.html",context)
 
+def may_declare_dues(member):
+    return member.active and (member.kind in (MemberType.ACTIVE,MemberType.VOLUNTEER) or member.dues.exists())
+
 @login_required
 @never_cache
 def member_action(request,kind):
     member=own_member(request,True)
-    options={"payment":(PaymentForm,"Déclarer un paiement"),"donation":(DonationForm,"Déclarer un don déjà effectué"),"event":(FamilyEventForm,"Déclarer un événement familial"),"aid":(AidForm,"Demander une aide"),
+    options={"payment":(PaymentForm,"Déclarer un paiement déjà effectué"),"donation":(DonationForm,"Déclarer un don déjà effectué"),"event":(FamilyEventForm,"Déclarer un événement familial"),"aid":(AidForm,"Demander une aide"),
              "loan":(LoanForm,"Demander un prêt"),"status":(StatusForm,"Demander un changement de statut"),
              "profile":(ProfileForm,"Mon profil")}
     if kind not in options:
         raise Http404
-    if kind in ("payment","aid") and member.kind!=MemberType.ACTIVE:
-        if kind=="aid" or not member.dues.exists():
-            raise PermissionDenied
+    if kind=="payment" and not may_declare_dues(member):
+        raise PermissionDenied
+    if kind=="aid" and member.kind!=MemberType.ACTIVE:
+        raise PermissionDenied
     if kind=="status" and member.kind not in (MemberType.ACTIVE,MemberType.VOLUNTEER):
         raise PermissionDenied
     form_cls,title=options[kind]
@@ -137,10 +142,14 @@ def member_action(request,kind):
             obj.previous=member.kind
         obj.save()
         audit(request.user,"member."+kind,obj)
-        messages.success(request,"Informations enregistrées. Les demandes sont soumises à validation.")
+        if kind in ("payment","donation"):
+            messages.success(request,"Déclaration enregistrée, en attente de vérification par le trésorier. Aucun montant n’a encore été crédité.")
+        else:
+            messages.success(request,"Informations enregistrées. Les demandes sont soumises à validation.")
         return redirect("dashboard")
     return render(request,"form.html",{"title":title,"form":form,
-        "intro":"Ne transmettez que les informations nécessaires. Une déclaration de paiement ne vaut pas validation." if kind=="payment" else ""})
+        "external_payment":kind in ("payment","donation"),"payment_kind":kind,
+        "intro":"Vous avez déjà réglé hors de demeyagestion ? Indiquez le montant, la date et le moyen de paiement. Le trésorier vérifiera les fonds avant de créditer votre compte. Aucun paiement ne sera débité ici." if kind in ("payment","donation") else ""})
 
 @login_required
 @never_cache

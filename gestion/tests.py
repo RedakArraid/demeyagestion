@@ -245,3 +245,73 @@ class GestionTests(TestCase):
         response=self.client.get(reverse("budget_report",args=[self.year]))
         self.assertEqual(response.status_code,200)
         self.assertTrue(b"".join(response.streaming_content).startswith(b"%PDF-"))
+
+    def test_external_payment_methods_require_review(self):
+        self.client.force_login(self.u)
+        for method in ("transfer","cash","cheque","card","helloasso","other"):
+            response=self.client.post(reverse("member_action",args=["payment"]),{"amount":"20.00","date":str(self.today),"method":method,"reference":"ext-"+method,"note":"Test","state":"validated"})
+            self.assertRedirects(response,reverse("dashboard"))
+        self.assertEqual(Payment.objects.filter(member=self.m,state="pending").count(),6)
+        self.assertFalse(LedgerEntry.objects.exists())
+        self.assertEqual(sum(d.paid for d in self.m.dues.all()),ZERO)
+        p=Payment.objects.get(reference="ext-cheque")
+        self.assertEqual(self.client.get(reverse("payment_receipt",args=[p.pk])).status_code,404)
+        validate_payment(p.pk,self.admin)
+        self.assertEqual(balance(),D("20"))
+        self.assertEqual(sum(d.paid for d in self.m.dues.all()),D("20"))
+        self.assertContains(self.client.get(reverse("dashboard")),"Chèque")
+        with self.assertRaises(ValidationError):validate_payment(p.pk,self.admin)
+
+    def test_volunteer_can_declare_admission_before_due_generation(self):
+        self.m.kind="volunteer"
+        self.m.initial_kind="volunteer"
+        self.m.save()
+        self.m.dues.all().delete()
+        self.client.force_login(self.u)
+        self.assertContains(self.client.get(reverse("dashboard")),"Déclarer un paiement déjà effectué")
+        response=self.client.post(reverse("member_action",args=["payment"]),{"amount":"15.00","date":str(self.today),"method":"cash"})
+        self.assertRedirects(response,reverse("dashboard"))
+        p=Payment.objects.get(member=self.m)
+        with self.assertRaises(ValidationError):validate_payment(p.pk,self.admin)
+        generate_dues(self.m,self.year)
+        validate_payment(p.pk,self.admin)
+        self.assertEqual(balance(),D("15"))
+
+    def test_helloasso_button_requires_valid_config_and_login(self):
+        from unittest.mock import patch
+        import os
+        from .context import helloasso_dues_url
+        url="https://www.helloasso.com/associations/exemple/adhesions/cotisations"
+        with patch.dict(os.environ,{"HELLOASSO_DUES_URL":url}):
+            self.assertEqual(helloasso_dues_url(),url)
+            self.assertNotContains(self.client.get(reverse("home")),"Payer en ligne via HelloAsso")
+            self.client.force_login(self.u)
+            self.assertContains(self.client.get(reverse("dashboard")),url)
+        for invalid in ("","http://www.helloasso.com/associations/test","https://www.helloasso.com.evil.example/associations/test","https://www.helloasso.com@evil.example/associations/test"):
+            with patch.dict(os.environ,{"HELLOASSO_DUES_URL":invalid}):
+                self.assertEqual(helloasso_dues_url(),"")
+                self.assertNotContains(self.client.get(reverse("dashboard")),"Payer en ligne via HelloAsso")
+        self.assertFalse(Payment.objects.exists())
+        self.assertFalse(LedgerEntry.objects.exists())
+
+    def test_external_payment_private_proof(self):
+        from tempfile import TemporaryDirectory
+        from django.test import override_settings
+        with TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=directory):
+            self.client.force_login(self.u)
+            proof=SimpleUploadedFile("preuve.pdf",b"%PDF-1.4\n%%EOF",content_type="application/pdf")
+            response=self.client.post(reverse("member_action",args=["payment"]),{"amount":"20.00","date":str(self.today),"method":"transfer","proof":proof})
+            self.assertRedirects(response,reverse("dashboard"))
+            p=Payment.objects.get(member=self.m)
+            path=reverse("private_download",args=["payment",p.pk])
+            response=self.client.get(path)
+            self.assertEqual(response.status_code,200)
+            self.assertTrue(b"".join(response.streaming_content).startswith(b"%PDF-"))
+            self.client.force_login(self.other)
+            self.assertEqual(self.client.get(path).status_code,404)
+            self.client.force_login(self.admin)
+            response=self.client.get(path)
+            self.assertEqual(response.status_code,200)
+            self.assertTrue(b"".join(response.streaming_content).startswith(b"%PDF-"))
+            validate_payment(p.pk,self.admin)
+            self.assertEqual(balance(),D("20"))
