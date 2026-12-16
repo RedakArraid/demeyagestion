@@ -1,0 +1,12 @@
+{% extends "admin/change_form.html" %}
+{% block submit_buttons_bottom %}
+{% if has_change_permission and original and original.decision == "pending" %}
+<div class="submit-row">
+  <input type="submit" value="Admettre et créer le compte" name="_approve_admission" class="default">
+  <input type="submit" value="Refuser la candidature" name="_refuse_admission" style="background: var(--delete-button-bg); color: #fff;">
+  <input type="submit" value="Enregistrer sans décider" name="_save">
+</div>
+{% else %}
+{{ block.super }}
+{% endif %}
+{% endblock %}

@@ -1,0 +1,110 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block title %}Qui sommes-nous — {{ association.name }}{% endblock %}
+
+{% block content %}
+<section class="about-hero">
+  <div class="shell about-hero-grid">
+    <div>
+      <span class="eyebrow">À PROPOS DE DÈMÈYA · ASSOCIATION SOLIDAIRE</span>
+      <h1>Qui sommes-nous ?</h1>
+      <p class="lead">
+        Fondée en {{ association.founded }}, <strong>DÈMÈYA</strong> tire son nom du bambara, où il signifie « entraide ».
+        Basée en Île-de-France, l'association rassemble des femmes et des hommes autour d'une solidarité concrète,
+        humaine et bienveillante au quotidien.
+      </p>
+      <div class="about-facts">
+        <span class="badge">Association loi 1901</span>
+        <span class="badge">Depuis {{ association.founded }}</span>
+        <span class="badge">Île-de-France</span>
+      </div>
+    </div>
+    <div class="about-visual">
+      <img src="{% static 'illustrations/entraide.webp' %}" alt="Entraide et solidarité au sein de l'association DÈMÈYA" loading="eager" />
+    </div>
+  </div>
+</section>
+
+<section id="engagements" class="soft">
+  <div class="shell section">
+    <span class="eyebrow">NOTRE MISSION</span>
+    <h2>Nos engagements</h2>
+    <p class="lead">
+      DÈMÈYA agit pour renforcer la proximité, le soutien mutuel et le vivre-ensemble à travers des actions accessibles à tous.
+    </p>
+    <div class="grid two spaced">
+      <article class="card">
+        <h3>Soutien familial et social</h3>
+        <p>Accompagner les membres et leurs familles dans les moments importants de la vie, avec écoute, présence et fraternité.</p>
+      </article>
+      <article class="card">
+        <h3>Liens et convivialité</h3>
+        <p>Créer des rencontres chaleureuses, des temps d'échange et des moments de partage qui rapprochent les générations.</p>
+      </article>
+      <article class="card">
+        <h3>Actions solidaires et éducatives</h3>
+        <p>Encourager les initiatives collectives, la transmission des savoirs et les projets à impact social positif.</p>
+      </article>
+      <article class="card">
+        <h3>Entraide pratique</h3>
+        <p>Apporter un coup de main concret face aux besoins du quotidien grâce à la mobilisation de la communauté.</p>
+      </article>
+    </div>
+    <div class="values spaced" aria-label="Valeurs de l'association">
+      <span>Entraide</span>
+      <span>Solidarité</span>
+      <span>Fraternité</span>
+      <span>Diversité</span>
+      <span>Inclusion</span>
+    </div>
+  </div>
+</section>
+
+<section id="membres" class="shell section">
+  <div class="about-split">
+    <div class="about-visual">
+      <img src="{% static 'illustrations/membres.webp' %}" alt="Une communauté ouverte à toutes et tous chez DÈMÈYA" loading="lazy" />
+    </div>
+    <div>
+      <span class="eyebrow">UNE COMMUNAUTÉ OUVERTE</span>
+      <h2>Chacun peut contribuer à sa mesure</h2>
+      <p class="lead">
+        Que vous souhaitiez vous engager durablement dans la vie associative ou donner de votre temps ponctuellement,
+        votre place est la bienvenue parmi nous.
+      </p>
+    </div>
+  </div>
+  <div class="grid two spaced">
+    <article class="card">
+      <h3>Membre actif</h3>
+      <p>
+        Vous participez pleinement à la vie de l'association et soutenez durablement les actions solidaires menées par DÈMÈYA.
+      </p>
+    </article>
+    <article class="card">
+      <h3>Membre bénévole</h3>
+      <p>
+        Vous offrez votre temps, votre énergie et vos compétences sur le terrain lors des rencontres, ateliers et initiatives solidaires.
+      </p>
+    </article>
+  </div>
+</section>
+
+<section class="soft">
+  <div class="shell section">
+    <div class="about-cta">
+      <div>
+        <span class="eyebrow">REJOINDRE L'ASSOCIATION</span>
+        <h2>Envie de participer à l'aventure DÈMÈYA ?</h2>
+        <p class="lead">Rejoignez notre communauté, découvrez nos prochaines rencontres ou échangez directement avec nous.</p>
+      </div>
+      <div class="actions">
+        <a class="button white" href="{% url 'admission' %}">Adhérer à DÈMÈYA</a>
+        <a class="button outline light" href="{% url 'activities' %}">Voir nos activités</a>
+        {% if association.whatsapp_url %}<a class="button whatsapp" href="{{ association.whatsapp_url }}" target="_blank" rel="noopener noreferrer">Nous contacter sur WhatsApp</a>{% endif %}
+      </div>
+    </div>
+  </div>
+</section>
+{% endblock %}

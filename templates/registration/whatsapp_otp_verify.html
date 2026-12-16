@@ -1,0 +1,20 @@
+{% extends "base.html" %}{% block title %}Vérifier le code WhatsApp | DÈMÈYA{% endblock %}{% block content %}
+<section class="shell section narrow">
+  <a class="back-link" href="{% url 'login' %}?reset=1">← Changer de numéro</a>
+  <span class="eyebrow">{% if purpose == "password_reset" %}MOT DE PASSE OUBLIÉ{% else %}PREMIÈRE CONNEXION · ACTIVATION DU COMPTE{% endif %}</span>
+  <h1>Valider le code et choisir votre mot de passe</h1>
+  <p class="lead">Un code à 6 chiffres (valable 10 minutes) a été envoyé si le numéro <strong>{{ masked_phone }}</strong> est actif.</p>
+  <form method="post" class="card form">
+    {% csrf_token %}
+    {{ form.as_p }}
+    <div class="actions">
+      <button class="button" type="submit">Valider et me connecter</button>
+    </div>
+  </form>
+  <form method="post" action="{% url 'whatsapp_otp_request' %}" class="spaced">
+    {% csrf_token %}
+    <input type="hidden" name="resend" value="1">
+    <button class="link-button" type="submit">Renvoyer un nouveau code sur WhatsApp</button>
+  </form>
+</section>
+{% endblock %}

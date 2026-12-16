@@ -4,22 +4,99 @@
 <title>{% block title %}DÈMÈYA — L'entraide dans la fraternité{% endblock %}</title>
 <link rel="stylesheet" href="{% static 'app.css' %}">
 <link rel="icon" type="image/svg+xml" href="{% static 'mark.svg' %}">
-<link rel="manifest" href="{% static 'manifest.webmanifest' %}">
+<link rel="apple-touch-icon" sizes="180x180" href="{% static 'icons/apple-touch-icon.png' %}">
+<link rel="manifest" href="{% url 'manifest' %}">
 <meta name="theme-color" content="#102b52">
-<script defer src="{% static 'app.js' %}"></script></head><body>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="DÈMÈYA">
+<script defer src="{% static 'app.js' %}"></script></head><body{% if user.is_authenticated %} class="is-authenticated"{% endif %}>
+<a class="skip-link" href="#content">Aller au contenu</a>
+{% if not user.is_authenticated %}
 <header class="site-header"><div class="shell nav">
 <a href="{% url 'home' %}" class="brand"><img src="{% static 'logo.webp' %}" alt="Logo de l'association" width="64" height="48"><span>DÈMÈYA<small>L'entraide dans la fraternité</small></span></a>
-<nav aria-label="Navigation principale">
-<a href="{% url 'home' %}#missions">Nos missions</a><a href="{% url 'activities' %}">Activités</a>
-<a href="{% url 'public_documents' %}">Documents</a><a href="{% url 'admission' %}">Adhérer</a>
-{% if association.donation_url %}<a href="{{ association.donation_url }}" rel="noopener noreferrer">Faire un don</a>{% else %}<a href="{% url 'home' %}#dons">Faire un don</a>{% endif %}
-{% if user.is_authenticated %}<a class="button small" href="{% url 'dashboard' %}">Mon espace</a>
-<form method="post" action="{% url 'logout' %}" class="inline">{% csrf_token %}<button class="link-button" type="submit">Déconnexion</button></form>
-{% else %}<a class="button small" href="{% url 'login' %}">Connexion</a>{% endif %}
+<button type="button" class="nav-toggle" aria-expanded="false" aria-controls="main-nav">Menu</button>
+<nav id="main-nav" aria-label="Navigation principale">
+{% with current=request.resolver_match.url_name %}
+<a href="{% url 'about' %}"{% if current == 'about' %} aria-current="page"{% endif %}>Qui sommes-nous</a>
+<a href="{% url 'home' %}#missions">Nos missions</a>
+<a href="{% url 'activities' %}"{% if current == 'activities' or current == 'activity' %} aria-current="page"{% endif %}>Activités</a>
+<a href="{% url 'admission' %}"{% if current == 'admission' %} aria-current="page"{% endif %}>Adhérer</a>
+<a href="{% url 'donate' %}"{% if current == 'donate' or current == 'donate_done' %} aria-current="page"{% endif %}>Faire un don</a>
+<a class="button small" href="{% url 'login' %}"{% if current == 'login' %} aria-current="page"{% endif %}>Connexion</a>
+{% endwith %}
 </nav></div></header>
-<main id="content">{% for message in messages %}<div class="shell"><div role="status" class="message {{ message.tags }}">{{ message }}</div></div>{% endfor %}
+{% else %}
+<div class="auth-layout">
+<aside class="app-sidebar" aria-label="Menu de votre espace">
+  <div class="sidebar-head">
+    <a href="{% url 'dashboard' %}" class="sidebar-brand"><img src="{% static 'logo.webp' %}" alt="Logo DÈMÈYA" width="44" height="33"><span>DÈMÈYA<small>Espace membre</small></span></a>
+    <button type="button" class="sidebar-toggle" aria-expanded="false" aria-controls="sidebar-nav">Menu</button>
+  </div>
+  <div class="sidebar-user">
+    <strong>{{ nav_user.display_name }}</strong>
+    <div class="sidebar-user-meta">
+      <span class="badge info">{{ nav_user.function }}</span>
+      {% if nav_user.code %}<small>{{ nav_user.code }}</small>{% endif %}
+    </div>
+  </div>
+  <nav id="sidebar-nav" class="sidebar-nav" aria-label="Navigation membre">
+    {% with current=request.resolver_match.url_name kind=request.resolver_match.kwargs.kind %}
+    <span class="sidebar-group-label">Espace membre</span>
+    <a href="{% url 'dashboard' %}"{% if current == 'dashboard' %} aria-current="page"{% endif %}>Mon espace</a>
+    {% if nav_user.is_active_member %}
+    <a href="{% url 'member_card' %}"{% if current == 'member_card' %} aria-current="page"{% endif %}>Ma carte &amp; photo</a>
+    <a href="{% url 'member_action' 'payment' %}"{% if current == 'member_action' and kind == 'payment' %} aria-current="page"{% endif %}>Déclarer un paiement</a>
+    <a href="{% url 'member_action' 'profile' %}"{% if current == 'member_action' and kind == 'profile' %} aria-current="page"{% endif %}>Mon profil</a>
+    {% endif %}
+    {% if nav_user.has_board or nav_user.has_finance or nav_user.has_admin %}
+    <span class="sidebar-group-label">Gestion</span>
+    {% if nav_user.has_board %}<a href="{% url 'status_cases' %}"{% if current == 'status_cases' or current == 'status_case' %} aria-current="page"{% endif %}>Statuts &amp; votes</a>{% endif %}
+    {% if nav_user.has_finance %}<a href="{% url 'reconcile' %}"{% if current == 'reconcile' %} aria-current="page"{% endif %}>Rapprochement</a>{% endif %}
+    {% if nav_user.has_admin %}<a href="{% url 'admin:index' %}">Administration →</a>{% endif %}
+    {% endif %}
+    <span class="sidebar-group-label">Association</span>
+    <a href="{% url 'activities' %}"{% if current == 'activities' or current == 'activity' %} aria-current="page"{% endif %}>Activités</a>
+    <a href="{% url 'donate' %}"{% if current == 'donate' or current == 'donate_done' %} aria-current="page"{% endif %}>Faire un don</a>
+    <a href="{% url 'about' %}"{% if current == 'about' %} aria-current="page"{% endif %}>Qui sommes-nous</a>
+    {% endwith %}
+    <div class="sidebar-foot">
+      <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="sidebar-logout" type="submit">Déconnexion</button></form>
+    </div>
+  </nav>
+</aside>
+{% endif %}
+<main id="content"{% if user.is_authenticated %} class="auth-main"{% endif %}>{% for message in messages %}<div class="shell"><div role="status" class="message {{ message.tags }}">{{ message }}</div></div>{% endfor %}
 {% block content %}{% endblock %}</main>
-<footer><div class="shell footer"><div><strong>Association DÈMÈYA</strong><p>RNA : {{ association.rna }} · Depuis {{ association.founded }}</p><p>L'entraide dans la fraternité</p></div>
-<div>{% if association.address %}<p>{{ association.address }}</p>{% endif %}{% if association.email %}<p><a href="mailto:{{ association.email }}">{{ association.email }}</a></p>{% endif %}{% if association.phone %}<p>{{ association.phone }}</p>{% endif %}<a href="{% url 'privacy' %}">Confidentialité</a></div>
+{% if user.is_authenticated %}</div>{% endif %}
+<footer><div class="shell footer"><div><strong>Association DÈMÈYA</strong><p>RNA : {{ association.rna }} · Depuis {{ association.founded }}</p><p>L'entraide dans la fraternité</p><p><button type="button" class="link-button pwa-footer-btn" data-pwa-install hidden>Installer l'application sur mon appareil</button></p></div>
+<div>{% if association.address %}<p>{{ association.address }}</p>{% endif %}{% if association.email %}<p><a href="mailto:{{ association.email }}">{{ association.email }}</a></p>{% endif %}{% if association.phone %}<p>{{ association.phone }}</p>{% endif %}{% if association.whatsapp_url %}<p><a class="footer-wa" href="{{ association.whatsapp_url }}" target="_blank" rel="noopener noreferrer">Nous contacter sur WhatsApp</a></p>{% endif %}<a href="{% url 'privacy' %}">Confidentialité</a></div>
 </div></footer>
+<aside id="pwa-install-bar" class="pwa-bar" hidden aria-label="Installer l'application DÈMÈYA">
+  <div class="pwa-bar-info">
+    <img src="{% static 'mark.svg' %}" alt="" width="36" height="36">
+    <div><strong>Installer DÈMÈYA</strong><span>Accès rapide depuis votre écran d'accueil</span></div>
+  </div>
+  <div class="pwa-bar-actions">
+    <button type="button" class="button small" data-pwa-install>Installer</button>
+    <button type="button" class="pwa-bar-close" data-pwa-dismiss aria-label="Plus tard">Plus tard</button>
+  </div>
+</aside>
+<dialog id="pwa-install-dialog" class="pwa-dialog" aria-labelledby="pwa-dialog-title">
+  <h3 id="pwa-dialog-title">Installer l'application DÈMÈYA</h3>
+  <p class="pwa-ios-copy" hidden>Sur iPhone ou iPad (Safari) :</p>
+  <ol class="pwa-ios-copy" hidden>
+    <li>Appuyez sur le bouton <strong>Partager</strong> en bas de l'écran.</li>
+    <li>Choisissez <strong>Sur l'écran d'accueil</strong> puis validez avec <strong>Ajouter</strong>.</li>
+  </ol>
+  <p class="pwa-android-copy" hidden>Sur Android (Chrome, Samsung Internet, Firefox) :</p>
+  <ol class="pwa-android-copy" hidden>
+    <li>Si vous venez de WhatsApp, ouvrez d'abord le lien dans <strong>Chrome</strong> (menu ⋮ → <em>Ouvrir dans Chrome</em>).</li>
+    <li>Appuyez sur le menu <strong>⋮</strong> en haut à droite du navigateur.</li>
+    <li>Choisissez <strong>Installer l'application</strong> (ou <strong>Ajouter à l'écran d'accueil</strong>) puis validez avec <strong>Installer</strong>.</li>
+  </ol>
+  <p class="pwa-other-copy">Depuis le menu de votre navigateur (⋮ ou ⋯), sélectionnez <strong>Installer l'application</strong> ou <strong>Ajouter à l'écran d'accueil</strong>.</p>
+  <div class="actions"><button type="button" class="button small" data-pwa-dialog-close>Fermer</button></div>
+</dialog>
 </body></html>

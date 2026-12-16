@@ -1,1 +1,34 @@
-{% extends "base.html" %}{% block content %}<section class="shell section"><a href="{% url 'activities' %}">← Toutes les activités</a><p class="eyebrow">{{ activity.get_category_display }}</p><h1>{{ activity.title }}</h1><p>{{ activity.date|date:"d/m/Y" }} · {{ activity.location }}</p><div class="prose">{{ activity.description|linebreaks }}</div>{% if activity.fundraising_goal or activity.fundraising_text %}<div class="card"><h2>Appel aux dons</h2>{{ activity.fundraising_text|linebreaks }}{% if activity.fundraising_goal %}<p><strong>{{ activity.raised|floatformat:2 }} €</strong> de dons nets confirmés sur un objectif de {{ activity.fundraising_goal|floatformat:2 }} €.</p>{% endif %}</div>{% endif %}{% if activity.donation_url %}<a class="button red" href="{{ activity.donation_url }}" rel="noopener noreferrer">Soutenir cette activité</a>{% endif %}<div class="grid two gallery">{% for p in photos %}<figure><img src="{% url 'activity_photo' p.pk %}" alt="{{ p.caption|default:activity.title }}"><figcaption>{{ p.caption }}</figcaption></figure>{% endfor %}</div></section>{% endblock %}
+{% extends "base.html" %}{% block title %}{{ activity.title }} | DÈMÈYA{% endblock %}{% block content %}
+<section class="shell section">
+  <a class="back-link" href="{% url 'activities' %}">← Toutes les activités</a>
+  <p class="eyebrow">{{ activity.get_category_display }}</p>
+  <h1>{{ activity.title }}</h1>
+  <p class="muted">{{ activity.date|date:"d/m/Y" }}{% if activity.location %} · {{ activity.location }}{% endif %}</p>
+  <div class="prose">{{ activity.description|linebreaks }}</div>
+  {% if activity.fundraising_goal or activity.fundraising_text %}
+  <div class="card">
+    <h2>Appel aux dons</h2>
+    {{ activity.fundraising_text|linebreaks }}
+    {% if activity.fundraising_goal %}
+    <div class="donate-progress" role="progressbar" aria-valuenow="{{ activity.fundraising_percent }}" aria-valuemin="0" aria-valuemax="100">
+      <div class="donate-progress-bar" style="width: {{ activity.fundraising_percent }}%"></div>
+    </div>
+    <p><strong>{{ activity.raised|floatformat:2 }} €</strong> de dons nets confirmés sur un objectif de {{ activity.fundraising_goal|floatformat:2 }} € ({{ activity.fundraising_percent }} %).</p>
+    {% endif %}
+  </div>
+  {% endif %}
+  {% if activity.fundraising_goal or activity.fundraising_text or activity.donation_url %}
+  <div class="actions spaced">
+    <a class="button red" href="{% url 'donate' %}?activite={{ activity.pk }}">Soutenir cette action</a>
+    {% if activity.donation_url %}<a class="button outline" href="{{ activity.donation_url }}" target="_blank" rel="noopener noreferrer">Donner via le lien externe</a>{% endif %}
+  </div>
+  {% endif %}
+  {% if photos %}
+  <div class="grid two gallery">
+    {% for p in photos %}
+    <figure><img src="{% url 'activity_photo' p.pk %}" alt="{{ p.caption|default:activity.title }}">{% if p.caption %}<figcaption>{{ p.caption }}</figcaption>{% endif %}</figure>
+    {% endfor %}
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

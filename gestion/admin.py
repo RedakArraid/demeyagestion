@@ -7,20 +7,33 @@ from django.core.exceptions import ValidationError, PermissionDenied
 from django.db import transaction
 from django.db.models import Sum
 from django.forms import ModelForm
+from urllib.parse import urlencode
+from django.http import HttpResponseRedirect
 from django.urls import reverse
+from django.utils.crypto import get_random_string
 from django.utils.html import format_html
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.utils import timezone
 from .models import *
 from .permissions import *
-from .services import (audit, generate_dues, validate_payment, refuse_payment, approve_aid,
-    disburse_aid, approve_loan, disburse_loan, approve_status, approve_admission, open_year, balance)
+from .forms import MemberAddForm, MemberChangeForm, AdmissionReviewForm
+from .whatsapp import whatsapp_contact_url
+from .services import (audit, generate_dues, validate_payment, refuse_payment, validate_public_donation,
+    refuse_public_donation, approve_aid, disburse_aid, approve_loan, disburse_loan, approve_status,
+    approve_admission, refuse_admission, open_year, balance)
 
 class GestionSite(AdminSite):
     site_header="DÈMÈYA | Gestion associative"
-    site_title="demeyagestion"
+    site_title="DÈMÈYA"
     index_title="Administration"
     def has_permission(self, request):
         return request.user.is_active and request.user.is_staff and bool(roles(request.user))
+    def login(self, request, extra_context=None):
+        candidate=(request.GET.get("next") or "").strip()
+        safe_next=candidate if (candidate and url_has_allowed_host_and_scheme(candidate,allowed_hosts={request.get_host()},require_https=request.is_secure())) else reverse("admin:index")
+        if request.user.is_authenticated:
+            return HttpResponseRedirect(safe_next if self.has_permission(request) else reverse("dashboard"))
+        return HttpResponseRedirect(f"{reverse('login')}?{urlencode({'next': safe_next})}")
 site=GestionSite(name="admin")
 site.register(get_user_model(),UserAdmin)
 
@@ -64,19 +77,47 @@ class MemberAdmin(RoleAdmin):
     edit_roles=ADMINISTRATION
     list_display=("last_name","first_name","kind","joined","active","code")
     list_filter=("kind","active")
-    search_fields=("first_name","last_name","user__email")
+    search_fields=("first_name","last_name","matricule","user__email")
     readonly_fields=("code","initial_kind","status_since")
     actions=("build_dues","reset_access")
+    def get_form(self,request,obj=None,change=False,**kwargs):
+        kwargs["form"]=MemberAddForm if obj is None else MemberChangeForm
+        return super().get_form(request,obj=obj,change=change,**kwargs)
+    def get_fields(self,request,obj=None):
+        if obj is None:
+            return ("first_name","last_name","phone","email","kind","joined","matricule","related_member","photo","generate_current_dues")
+        return ("user","code","matricule","first_name","last_name","kind","initial_kind","joined","status_since","active","left_on","phone","related_member","photo")
     def get_readonly_fields(self,request,obj=None):
-        fields=list(super().get_readonly_fields(request,obj))
-        if obj:
-            fields+=["user","kind","joined"]
-        return fields
+        if obj is None:
+            return ()
+        return tuple(super().get_readonly_fields(request,obj))+("user","kind","joined")
     def save_model(self,request,obj,form,change):
-        if not change:
-            obj.initial_kind=obj.kind
-            obj.status_since=obj.joined
-        super().save_model(request,obj,form,change)
+        with transaction.atomic():
+            if not change:
+                User=get_user_model()
+                email=(form.cleaned_data.get("email") or "").strip()
+                u=User(
+                    username="dem-"+get_random_string(20).lower(),
+                    email=email,
+                    first_name=obj.first_name,
+                    last_name=obj.last_name,
+                    is_active=True,
+                )
+                u.set_unusable_password()
+                u.save()
+                obj.user=u
+                obj.initial_kind=obj.kind
+                obj.status_since=obj.joined
+                obj.active=True
+            super().save_model(request,obj,form,change)
+            if not change:
+                if form.cleaned_data.get("generate_current_dues"):
+                    try:
+                        generate_dues(obj,obj.joined.year)
+                    except ValidationError as exc:
+                        self.message_user(request,f"Adhérent créé, échéances non générées : {' ; '.join(exc.messages)}",level=messages.WARNING)
+                if obj.phone:
+                    self.message_user(request,"Compte prêt : l'adhérent peut activer son accès dès maintenant sur /connexion/ en saisissant son numéro de téléphone (code OTP WhatsApp).",level=messages.INFO)
     @admin.action(description="Générer les échéances de l'exercice courant")
     def build_dues(self,request,queryset):
         self.run_action(request,queryset,lambda pk,actor:generate_dues(Member.objects.get(pk=pk),timezone.localdate().year))
@@ -94,10 +135,17 @@ class MemberAdmin(RoleAdmin):
 class AdmissionAdmin(RoleAdmin):
     view_roles=ADMINISTRATION|{VICE}
     edit_roles=ADMINISTRATION
-    list_display=("first_name","last_name","kind","decision","created")
+    form=AdmissionReviewForm
+    list_display=("first_name","last_name","phone","email","kind","decision","created")
     list_filter=("decision","kind")
-    readonly_fields=("first_name","last_name","email","phone","kind","message","consent","created","decision","member")
+    search_fields=("first_name","last_name","email","phone")
+    readonly_fields=("first_name","last_name","email","kind","message","consent","created","decision","member")
     actions=("approve","refuse")
+    def get_readonly_fields(self,request,obj=None):
+        fields=tuple(super().get_readonly_fields(request,obj))
+        if obj and obj.decision!="pending":
+            return fields+("phone","decision_reference")
+        return fields
     def has_add_permission(self,request): return False
     def has_change_permission(self,request,obj=None):
         return super().has_change_permission(request,obj) and (obj is None or obj.decision=="pending")
@@ -106,11 +154,45 @@ class AdmissionAdmin(RoleAdmin):
         self.run_action(request,queryset,approve_admission)
     @admin.action(description="Refuser les candidatures")
     def refuse(self,request,queryset):
-        for obj in queryset.filter(decision="pending"):
-            if not obj.decision_reference:
-                self.message_user(request,"Référence de décision requise.",level=messages.ERROR)
-                continue
-            obj.decision="refused";obj.save(update_fields=["decision"]);audit(request.user,"admission.refused",obj)
+        self.run_action(request,queryset,refuse_admission)
+    def response_change(self,request,obj):
+        if "_approve_admission" in request.POST:
+            try:
+                member=approve_admission(obj.pk,request.user)
+            except (ValidationError,PermissionDenied) as exc:
+                msg=" ; ".join(exc.messages) if isinstance(exc,ValidationError) else "Action non autorisée."
+                self.message_user(request,msg,level=messages.ERROR)
+                return HttpResponseRedirect(reverse("admin:gestion_admission_change",args=[obj.pk]))
+            if member.phone:
+                wa_url=whatsapp_contact_url(
+                    member.phone,
+                    f"Bonjour {member.first_name}, votre adhésion à l'association DÈMÈYA est validée ! Vous pouvez activer votre espace membre avec votre numéro de téléphone sur https://associationdemeya.com/connexion/",
+                )
+                if wa_url:
+                    self.message_user(
+                        request,
+                        format_html(
+                            'Adhésion validée pour <strong>{}</strong> (compte prêt et échéances générées). <a href="{}" target="_blank" rel="noopener noreferrer">Prévenir sur WhatsApp →</a>',
+                            member,
+                            wa_url,
+                        ),
+                        level=messages.SUCCESS,
+                    )
+                else:
+                    self.message_user(request,f"Adhésion validée pour {member} (compte prêt et échéances générées).",level=messages.SUCCESS)
+            else:
+                self.message_user(request,f"Adhésion validée pour {member} (compte prêt et échéances générées).",level=messages.SUCCESS)
+            return HttpResponseRedirect(reverse("admin:gestion_admission_changelist"))
+        if "_refuse_admission" in request.POST:
+            try:
+                refuse_admission(obj.pk,request.user)
+            except (ValidationError,PermissionDenied) as exc:
+                msg=" ; ".join(exc.messages) if isinstance(exc,ValidationError) else "Action non autorisée."
+                self.message_user(request,msg,level=messages.ERROR)
+                return HttpResponseRedirect(reverse("admin:gestion_admission_change",args=[obj.pk]))
+            self.message_user(request,"Candidature refusée.",level=messages.INFO)
+            return HttpResponseRedirect(reverse("admin:gestion_admission_changelist"))
+        return super().response_change(request,obj)
 
 @admin.register(Policy,site=site)
 class PolicyAdmin(RoleAdmin):
@@ -412,3 +494,31 @@ class BudgetLineAdmin(RoleAdmin):
     list_filter=("year","direction")
     def has_change_permission(self,request,obj=None):
         return super().has_change_permission(request,obj) and (obj is None or not FiscalClose.objects.filter(year=obj.year).exists())
+
+@admin.register(WhatsAppOTP,site=site)
+class WhatsAppOTPAdmin(ReadOnlyAdmin):
+    view_roles={PRESIDENT}
+    fields=("user","phone","purpose","created","expires_at","attempts","used_at")
+    list_display=("user","phone","purpose","created","expires_at","attempts","used_at")
+    list_filter=("purpose",)
+
+@admin.register(PublicDonation,site=site)
+class PublicDonationAdmin(RoleAdmin):
+    view_roles=FINANCE
+    edit_roles=FINANCE
+    list_display=("first_name","last_name","amount","status_kind","method","activity","state","created")
+    list_filter=("state","status_kind","method","activity","created")
+    search_fields=("first_name","last_name","email","phone","reference")
+    readonly_fields=("state","created","reviewed_at","reviewed_by","entry","download")
+    actions=("approve","refuse")
+    def get_readonly_fields(self,request,obj=None):
+        return tuple(self.readonly_fields)+(("first_name","last_name","email","phone","amount","activity","status_kind","method","reference","message","proof","consent") if obj else ())
+    def has_change_permission(self,request,obj=None):
+        return super().has_change_permission(request,obj) and (obj is None or obj.state=="pending")
+    @admin.display(description="Justificatif sécurisé")
+    def download(self,obj):
+        return format_html('<a href="{}">Télécharger</a>',reverse("private_download",args=["donation",obj.pk])) if obj.pk and obj.proof else "—"
+    @admin.action(description="Valider : don reçu et comptabilisé")
+    def approve(self,request,queryset): self.run_action(request,queryset,validate_public_donation)
+    @admin.action(description="Refuser les dons sélectionnés")
+    def refuse(self,request,queryset): self.run_action(request,queryset,refuse_public_donation)

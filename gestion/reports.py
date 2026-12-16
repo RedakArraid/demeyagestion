@@ -18,7 +18,7 @@ NAVY=colors.HexColor("#102b52")
 RED=colors.HexColor("#b81f36")
 
 def money(x):
-    return f"{x:,.2f}".replace(","," ").replace(".",",")+" EUR"
+    return f"{x:,.2f}".replace(","," ").replace(".",",")+" €"
 
 def p(text,style):
     return Paragraph(escape(str(text)),style)

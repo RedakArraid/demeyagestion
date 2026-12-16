@@ -1,16 +1,21 @@
 import csv
+import secrets
 from io import BytesIO
-from datetime import date
-from decimal import Decimal
+from datetime import date, timedelta
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from django.contrib import messages
+from django.contrib.auth import authenticate, login as auth_login
 from django.contrib.auth.decorators import login_required
+from django.contrib.auth.hashers import check_password, make_password
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db.models import Sum
+from django.db import transaction
+from django.db.models import F, Q, Sum
 from django.http import FileResponse, Http404, HttpResponse
 from django.shortcuts import render, get_object_or_404, redirect
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST, require_safe
 from django.core.signing import Signer, BadSignature
@@ -21,11 +26,14 @@ from reportlab.lib.utils import ImageReader
 import qrcode
 from PIL import Image, ImageOps
 from .models import *
-from .permissions import roles, can, FINANCE, ADMINISTRATION, PRESIDENT, SECRETARY, VICE
+from .permissions import roles, can, member_function, FINANCE, ADMINISTRATION, PRESIDENT, SECRETARY, VICE
 from .services import (total_due,balance,reconcile,repay_loan,reverse_entry,audit,aid_eligibility)
-from .forms import AdmissionForm, PaymentForm, AidForm, LoanForm, StatusForm, ProfileForm, ReconcileForm, RepayForm, ReverseForm, DonationForm, FamilyEventForm
+from .forms import (AdmissionForm, PaymentForm, AidForm, LoanForm, StatusForm, ProfileForm, MemberPhotoForm,
+    ReconcileForm, RepayForm, ReverseForm, DonationForm, PublicDonationForm, FamilyEventForm,
+    LoginIdentifierForm, LoginPasswordForm, PhoneAuthenticationForm, WhatsAppOTPRequestForm, WhatsAppOTPVerifyForm)
 from .status_workflow import status_summary, submit_status_change
 from .reports import financial_pdf, activity_pdf, financial_data, make_pdf, money, budget_pdf
+from .whatsapp import find_member_by_phone, mask_phone, normalize_phone, send_whatsapp_text
 
 def home(request):
     return render(request,"home.html",{"activities":Activity.objects.filter(published=True)[:6]})
@@ -67,6 +75,73 @@ def admission_done(request):
 def privacy(request):
     return render(request,"privacy.html")
 
+def about(request):
+    return render(request,"about.html")
+
+@never_cache
+def donate(request):
+    campaigns = (
+        Activity.objects.filter(published=True)
+        .filter(Q(fundraising_goal__gt=ZERO) | ~Q(fundraising_text="") | ~Q(donation_url=""))
+        .order_by("-date")
+    )
+    member = Member.objects.filter(user=request.user).first() if request.user.is_authenticated else None
+    is_member = bool(member and member.active)
+    initial = {}
+    act_param = request.GET.get("activite", "").strip()
+    if act_param.isdigit():
+        act = Activity.objects.filter(pk=int(act_param), published=True).first()
+        if act:
+            initial["activity"] = act
+    amt_param = request.GET.get("montant", "").strip().replace(",", ".")
+    if amt_param:
+        try:
+            amt = Decimal(amt_param)
+            if amt > ZERO:
+                initial["amount"] = amt
+        except (InvalidOperation, ValueError):
+            pass
+    if member:
+        initial.setdefault("first_name", member.first_name)
+        initial.setdefault("last_name", member.last_name)
+        if request.user.email:
+            initial.setdefault("email", request.user.email)
+        if member.phone:
+            initial.setdefault("phone", member.phone)
+
+    form = PublicDonationForm(request.POST or None, request.FILES or None, initial=initial)
+    if request.method == "POST" and form.is_valid():
+        obj = form.save()
+        audit(
+            request.user if request.user.is_authenticated else None,
+            "public_donation.created",
+            obj,
+            status_kind=obj.status_kind,
+            method=obj.method,
+        )
+        request.session["last_donation_summary"] = {
+            "amount": f"{obj.amount:.2f}",
+            "activity": obj.activity.title if obj.activity else "Don général à l'association DÈMÈYA",
+            "status_kind": obj.status_kind,
+            "status_label": obj.get_status_kind_display(),
+            "method_label": obj.get_method_display(),
+        }
+        return redirect("donate_done")
+    return render(
+        request,
+        "donate.html",
+        {
+            "form": form,
+            "campaigns": campaigns,
+            "preset_amounts": [10, 20, 50, 100],
+            "is_member": is_member,
+        },
+    )
+
+@never_cache
+def donate_done(request):
+    return render(request, "donate_done.html", {"summary": request.session.get("last_donation_summary")})
+
 def own_member(request,require_active=False):
     m=get_object_or_404(Member,user=request.user)
     if require_active and not m.active:
@@ -88,6 +163,7 @@ def dashboard(request):
         "year":year,"years":range(2025,max(today.year+2,2028)),"months":range(1,13)}
     if member:
         context["can_declare_payment"]=may_declare_dues(member)
+        context["member_role"]=member_function(member)
         context["status_info"]=status_summary(member)
         dues=member.dues.filter(period__year=year).prefetch_related("allocations")
         context.update(dues=dues,paid=sum((d.paid for d in dues),ZERO),outstanding=total_due(member,today),
@@ -97,6 +173,7 @@ def dashboard(request):
     if context["finance"]:
         context.update(cash=balance(),finance_summary=financial_data(year),
             pending_payments=Payment.objects.filter(state="pending").count(),
+            pending_public_donations=PublicDonation.objects.filter(state="pending").count(),
             pending_loans=Loan.objects.filter(state="pending").count(),
             pending_bank=BankLine.objects.filter(entry__isnull=True).count(),
             debt=sum((total_due(m,today) for m in Member.objects.filter(active=True)),ZERO),
@@ -158,9 +235,51 @@ def member_action(request,kind):
 
 @login_required
 @never_cache
+def member_portrait(request):
+    """Sert le portrait recadré du membre connecté sans métadonnées EXIF."""
+    m=own_member(request)
+    if not m.photo:
+        raise Http404
+    try:
+        with m.photo.open("rb") as source:
+            image=ImageOps.fit(ImageOps.exif_transpose(Image.open(source)).convert("RGB"),(420,520))
+            out=BytesIO()
+            image.save(out,format="JPEG",quality=88)
+            out.seek(0)
+        response=FileResponse(out,content_type="image/jpeg")
+        response["Cache-Control"]="private, no-store"
+        return response
+    except (OSError,ValueError):
+        raise Http404
+
+@login_required
+@never_cache
 def member_card(request):
     m=own_member(request,True)
-    return render(request,"card.html",{"member":m})
+    if request.method=="POST":
+        if request.POST.get("remove_photo")=="1":
+            if m.photo:
+                m.photo.delete(save=True)
+                audit(request.user,"member.photo_removed",m)
+                messages.success(request,"Votre photo a été supprimée.")
+            return redirect("member_card")
+        old_name=m.photo.name if m.photo else ""
+        form=MemberPhotoForm(request.POST,request.FILES,instance=m)
+        if not request.FILES.get("photo"):
+            form.add_error("photo","Sélectionnez une image avant d'enregistrer.")
+        elif form.is_valid():
+            updated=form.save()
+            if old_name and old_name!=updated.photo.name:
+                try:
+                    updated.photo.storage.delete(old_name)
+                except OSError:
+                    pass
+            audit(request.user,"member.photo",updated)
+            messages.success(request,"Votre photo de membre a été mise à jour.")
+            return redirect("member_card")
+    else:
+        form=MemberPhotoForm(instance=m)
+    return render(request,"card.html",{"member":m,"member_role":member_function(m),"photo_form":form})
 
 @login_required
 @never_cache
@@ -168,31 +287,51 @@ def card_pdf(request):
     m=own_member(request,True)
     buf=BytesIO()
     c=canvas.Canvas(buf,pagesize=(86*mm,54*mm))
-    c.setFillColor(colors.HexColor("#102b52"));c.rect(0,0,86*mm,54*mm,fill=1,stroke=0)
-    c.setFillColor(colors.white);c.setFont("Helvetica-Bold",13);c.drawString(5*mm,45*mm,"ASSOCIATION DÈMÈYA")
-    c.setFont("Helvetica",7);c.drawString(5*mm,39*mm,"Carte de membre  |  RNA W932013444")
+    navy=colors.HexColor("#102b52")
+    crimson=colors.HexColor("#b81f36")
+    pale=colors.HexColor("#ebf1f9")
+    border=colors.HexColor("#c5d6e8")
+    muted=colors.HexColor("#607084")
+    c.setFillColor(colors.white);c.rect(0,0,86*mm,54*mm,fill=1,stroke=0)
+    c.setFillColor(navy);c.rect(0,40*mm,86*mm,14*mm,fill=1,stroke=0)
     from django.conf import settings
-    logo=settings.BASE_DIR / "static" / "logo.webp"
+    logo=settings.BASE_DIR/"static"/"logo.webp"
     if logo.exists():
-        c.drawImage(ImageReader(str(logo)),72*mm,42*mm,11*mm,8.25*mm,mask="auto")
-    offset=5
+        c.setFillColor(colors.white)
+        c.roundRect(3.5*mm,41.8*mm,13*mm,10.2*mm,1.8*mm,fill=1,stroke=0)
+        c.drawImage(ImageReader(str(logo)),4.2*mm,42.4*mm,11.6*mm,8.7*mm,mask="auto")
+    c.setFillColor(colors.white);c.setFont("Helvetica-Bold",10.5);c.drawString(18.5*mm,47.8*mm,"ASSOCIATION DÈMÈYA")
+    c.setFillColor(colors.HexColor("#c3e3ff"));c.setFont("Helvetica",6.2);c.drawString(18.5*mm,43.0*mm,"L'entraide dans la fraternité  ·  RNA W932013444")
+    c.setFillColor(crimson);c.rect(0,39*mm,86*mm,1*mm,fill=1,stroke=0)
+    c.setFillColor(pale);c.setStrokeColor(border);c.setLineWidth(0.5)
+    c.roundRect(3.5*mm,11.5*mm,18*mm,23.5*mm,1.2*mm,fill=1,stroke=1)
+    drawn_photo=False
     if m.photo:
         try:
             with m.photo.open("rb") as source:
-                portrait=ImageOps.fit(ImageOps.exif_transpose(Image.open(source)).convert("RGB"),(180,220))
-                c.drawImage(ImageReader(portrait),5*mm,20*mm,12*mm,15*mm)
-                offset=19
+                portrait=ImageOps.fit(ImageOps.exif_transpose(Image.open(source)).convert("RGB"),(340,450))
+                c.drawImage(ImageReader(portrait),4*mm,12*mm,17*mm,22.5*mm)
+                drawn_photo=True
         except (OSError,ValueError):
             pass
-    c.setFont("Helvetica-Bold",9);c.drawString(offset*mm,31*mm,(m.first_name+" "+m.last_name)[:25])
-    c.setFont("Helvetica",8);c.drawString(offset*mm,25*mm,m.get_kind_display())
-    c.setFont("Helvetica",6);c.drawString(5*mm,16*mm,m.code)
-    c.drawString(5*mm,11*mm,"Adhésion : "+m.joined.strftime("%d/%m/%Y"))
+    if not drawn_photo:
+        c.setFillColor(muted);c.setFont("Helvetica-Bold",7);c.drawCentredString(12.5*mm,22.5*mm,"PHOTO")
+    c.setFillColor(muted);c.setFont("Helvetica",5.2);c.drawString(24*mm,33.5*mm,"NOM & PRÉNOMS")
+    c.setFillColor(navy);c.setFont("Helvetica-Bold",8.5);c.drawString(24*mm,29.2*mm,(m.last_name.upper()+" "+m.first_name)[:26])
+    c.setFillColor(muted);c.setFont("Helvetica",5.2);c.drawString(24*mm,24.5*mm,"STATUT")
+    c.setFillColor(colors.HexColor("#172538"));c.setFont("Helvetica",7.5);c.drawString(24*mm,21.0*mm,f"Membre {m.get_kind_display().lower()}")
+    c.setFillColor(muted);c.setFont("Helvetica",5.2);c.drawString(45.5*mm,24.5*mm,"DATE D'ADHÉSION")
+    c.setFillColor(colors.HexColor("#172538"));c.setFont("Helvetica",7.5);c.drawString(45.5*mm,21.0*mm,m.joined.strftime("%d/%m/%Y"))
+    c.setFillColor(pale);c.setStrokeColor(colors.HexColor("#dce4ec"));c.setLineWidth(0.5)
+    c.roundRect(24*mm,11.5*mm,39*mm,6.2*mm,1.5*mm,fill=1,stroke=1)
+    c.setFillColor(navy);c.setFont("Helvetica-Bold",7);c.drawString(26*mm,13.6*mm,member_function(m).upper()[:25])
     token=Signer(salt="member-card").sign(str(m.number))
     url=request.build_absolute_uri(reverse("verify_card",args=[token]))
-    qr=qrcode.make(url); qbuf=BytesIO();qr.save(qbuf,format="PNG");qbuf.seek(0)
-    c.drawImage(ImageReader(qbuf),61*mm,20*mm,21*mm,21*mm)
-    c.setFillColor(colors.HexColor("#b81f36"));c.rect(0,0,86*mm,3*mm,fill=1,stroke=0)
+    qr=qrcode.make(url);qbuf=BytesIO();qr.save(qbuf,format="PNG");qbuf.seek(0)
+    c.drawImage(ImageReader(qbuf),65.5*mm,15*mm,17.5*mm,17.5*mm)
+    c.setFillColor(muted);c.setFont("Helvetica",4.8);c.drawCentredString(74.25*mm,12*mm,"VÉRIFICATION")
+    c.setFillColor(navy);c.rect(0,0,86*mm,7.5*mm,fill=1,stroke=0)
+    c.setFillColor(colors.HexColor("#dceaff"));c.setFont("Helvetica",5.8);c.drawString(3.5*mm,2.6*mm,f"MATRICULE : {m.code}")
     c.showPage();c.save();buf.seek(0)
     return FileResponse(buf,content_type="application/pdf",as_attachment=True,filename="carte-demeya.pdf")
 
@@ -220,7 +359,8 @@ def payment_receipt(request,pk):
 @login_required
 @never_cache
 def private_download(request,kind,pk):
-    config={"payment":(Payment,"proof",FINANCE),"aid":(Aid,"proof",{PRESIDENT,SECRETARY}),
+    config={"payment":(Payment,"proof",FINANCE),"donation":(PublicDonation,"proof",FINANCE),
+            "aid":(Aid,"proof",{PRESIDENT,SECRETARY}),
             "loan":(Loan,"agreement",FINANCE),"entry":(LedgerEntry,"proof",FINANCE),
             "portrait":(Member,"photo",ADMINISTRATION)}
     if kind not in config:
@@ -228,7 +368,7 @@ def private_download(request,kind,pk):
     model,field,allowed=config[kind]
     obj=get_object_or_404(model,pk=pk)
     owner=obj.user_id if kind=="portrait" else getattr(getattr(obj,"member",None),"user_id",None)
-    if kind=="entry":
+    if kind in ("entry","donation"):
         owner=None
     if owner!=request.user.pk and not can(request.user,allowed):
         raise Http404
@@ -360,6 +500,42 @@ def service_worker(request):
     from django.conf import settings
     response=HttpResponse((settings.BASE_DIR/"static"/"sw.js").read_text(encoding="utf-8"),content_type="application/javascript")
     response["Cache-Control"]="no-store"
+    response["Service-Worker-Allowed"]="/"
+    return response
+
+@require_safe
+def manifest_view(request):
+    import json
+    from django.templatetags.static import static
+    icon_192=static("icons/icon-192.png")
+    icon_512=static("icons/icon-512.png")
+    icon_maskable=static("icons/icon-512-maskable.png")
+    payload={
+        "id":"/",
+        "name":"Association DÈMÈYA",
+        "short_name":"DÈMÈYA",
+        "description":"Espace membre, carte d'adhérent et actions solidaires de l'association DÈMÈYA.",
+        "lang":"fr",
+        "start_url":"/",
+        "scope":"/",
+        "display":"standalone",
+        "orientation":"portrait-primary",
+        "background_color":"#f5f7fa",
+        "theme_color":"#102b52",
+        "prefer_related_applications":False,
+        "icons":[
+            {"src":icon_192,"sizes":"192x192","type":"image/png","purpose":"any"},
+            {"src":icon_512,"sizes":"512x512","type":"image/png","purpose":"any"},
+            {"src":icon_maskable,"sizes":"512x512","type":"image/png","purpose":"maskable"},
+        ],
+        "shortcuts":[
+            {"name":"Mon espace","url":reverse("dashboard"),"icons":[{"src":icon_192,"sizes":"192x192","type":"image/png"}]},
+            {"name":"Ma carte de membre","url":reverse("member_card"),"icons":[{"src":icon_192,"sizes":"192x192","type":"image/png"}]},
+            {"name":"Faire un don","url":reverse("donate"),"icons":[{"src":icon_192,"sizes":"192x192","type":"image/png"}]},
+        ],
+    }
+    response=HttpResponse(json.dumps(payload,ensure_ascii=False),content_type="application/manifest+json; charset=utf-8")
+    response["Cache-Control"]="public, max-age=3600"
     return response
 
 @require_safe
@@ -388,3 +564,241 @@ def budget_report(request,year):
 def membership_certificate(request):
     m=own_member(request,True)
     return make_pdf("Attestation d'adhésion",[("Membre",[["Information","Valeur"],["Nom",str(m)],["Numéro",m.code],["Statut",m.get_kind_display()],["Adhésion depuis",m.joined.strftime("%d/%m/%Y")]]),("Situation","Adhésion en cours à la date d'édition."),("Validation","Signature du représentant : __________________")],"attestation-adhesion.pdf")
+
+def _safe_next_url(request, candidate=""):
+    val = (candidate or request.POST.get("next") or request.GET.get("next") or request.session.get("login_next", "")).strip()
+    if val and url_has_allowed_host_and_scheme(val, allowed_hosts={request.get_host()}, require_https=request.is_secure()):
+        return val
+    return ""
+
+
+def _needs_first_login_otp(member):
+    return bool(member and (member.user.last_login is None or not member.user.has_usable_password()))
+
+
+def _dispatch_whatsapp_otp(request, digits, member=None, *, first_login_notice=False):
+    now = timezone.now()
+    request.session["wa_otp_phone"] = digits
+    request.session["wa_otp_requested_at"] = now.isoformat()
+    member = member or find_member_by_phone(digits)
+    if member:
+        recent_cooldown = WhatsAppOTP.objects.filter(
+            user=member.user, phone=digits, created__gte=now - timedelta(seconds=60)
+        ).exists()
+        if recent_cooldown:
+            messages.info(
+                request,
+                "Un code vient déjà d'être envoyé récemment. Vérifiez vos messages WhatsApp ou patientez 1 minute.",
+            )
+            return True
+        hourly_count = WhatsAppOTP.objects.filter(
+            user=member.user, phone=digits, created__gte=now - timedelta(minutes=60)
+        ).count()
+        if hourly_count < 5:
+            WhatsAppOTP.objects.filter(user=member.user, used_at__isnull=True, expires_at__gt=now).update(expires_at=now)
+            code = f"{secrets.randbelow(1000000):06d}"
+            purpose = "first_login" if _needs_first_login_otp(member) else "password_reset"
+            otp = WhatsAppOTP.objects.create(
+                user=member.user,
+                phone=digits,
+                purpose=purpose,
+                code_hash=make_password(code),
+                expires_at=now + timedelta(minutes=10),
+            )
+            ok = send_whatsapp_text(
+                digits,
+                f"DÈMÈYA : votre code de vérification est {code}. Il est valable 10 minutes. Ne le partagez avec personne.",
+            )
+            if not ok:
+                otp.expires_at = now
+                otp.save(update_fields=["expires_at"])
+                messages.error(
+                    request,
+                    "L'envoi WhatsApp est momentanément indisponible. Contactez le bureau ou utilisez la réinitialisation par e-mail.",
+                )
+                return False
+            audit(member.user, "auth.whatsapp_otp_sent", member, purpose=purpose)
+            request.session["wa_otp_purpose"] = purpose
+    if first_login_notice:
+        messages.success(
+            request,
+            "C'est votre première connexion : un code à 6 chiffres vient d'être envoyé sur WhatsApp pour activer votre accès et choisir votre mot de passe.",
+        )
+    else:
+        messages.success(
+            request,
+            "Si ce numéro est associé à un compte membre actif, un code à 6 chiffres vient d'être envoyé sur WhatsApp.",
+        )
+    return True
+
+
+@never_cache
+def login_view(request):
+    if request.user.is_authenticated:
+        return redirect("dashboard")
+    if request.GET.get("reset") == "1":
+        for key in ("login_identifier", "wa_otp_phone", "wa_otp_requested_at", "wa_otp_purpose"):
+            request.session.pop(key, None)
+        next_param = _safe_next_url(request, request.GET.get("next", ""))
+        url = reverse("login")
+        return redirect(f"{url}?next={next_param}" if next_param else url)
+
+    next_url = _safe_next_url(request)
+
+    if request.method == "POST":
+        if "password" in request.POST and request.POST.get("step") != "password":
+            form = PhoneAuthenticationForm(request, data=request.POST)
+            if form.is_valid():
+                auth_login(request, form.get_user())
+                request.session.pop("login_identifier", None)
+                request.session.pop("login_next", None)
+                return redirect(next_url or reverse("dashboard"))
+            pw_form = LoginPasswordForm()
+            pw_form.add_error(None, "Numéro de téléphone ou mot de passe incorrect.")
+            raw_ident = (request.POST.get("username") or request.POST.get("username_1") or "").strip()
+            return render(
+                request,
+                "registration/login.html",
+                {
+                    "step": "password",
+                    "form": pw_form,
+                    "identifier": raw_ident,
+                    "is_phone": bool(normalize_phone(raw_ident)),
+                    "next": next_url,
+                },
+            )
+
+        if request.POST.get("step") == "password":
+            identifier = request.session.get("login_identifier", "").strip()
+            if not identifier:
+                messages.info(request, "Votre session a expiré. Veuillez ressaisir votre numéro de téléphone.")
+                return redirect("login")
+            password_form = LoginPasswordForm(request.POST)
+            if password_form.is_valid():
+                user = authenticate(request, username=identifier, password=password_form.cleaned_data["password"])
+                if user is not None and user.is_active:
+                    auth_login(request, user)
+                    target = _safe_next_url(request) or reverse("dashboard")
+                    for key in ("login_identifier", "login_next", "wa_otp_phone", "wa_otp_requested_at", "wa_otp_purpose"):
+                        request.session.pop(key, None)
+                    return redirect(target)
+                password_form.add_error(None, "Numéro de téléphone ou mot de passe incorrect.")
+            return render(
+                request,
+                "registration/login.html",
+                {
+                    "step": "password",
+                    "form": password_form,
+                    "identifier": identifier,
+                    "is_phone": bool(normalize_phone(identifier)),
+                    "next": next_url,
+                },
+            )
+
+        id_form = LoginIdentifierForm(request.POST)
+        if id_form.is_valid():
+            identifier = id_form.cleaned_data["username"]
+            if next_url:
+                request.session["login_next"] = next_url
+            member = find_member_by_phone(identifier)
+            if _needs_first_login_otp(member):
+                digits = normalize_phone(identifier)
+                sent = _dispatch_whatsapp_otp(request, digits, member=member, first_login_notice=True)
+                return redirect("whatsapp_otp_verify" if sent else "login")
+            request.session["login_identifier"] = identifier
+            return redirect(f"{reverse('login')}?etape=mot-de-passe")
+        return render(request, "registration/login.html", {"step": "identifier", "form": id_form, "next": next_url})
+
+    if request.GET.get("etape") == "mot-de-passe":
+        identifier = request.session.get("login_identifier", "").strip()
+        if not identifier:
+            return redirect("login")
+        return render(
+            request,
+            "registration/login.html",
+            {
+                "step": "password",
+                "form": LoginPasswordForm(),
+                "identifier": identifier,
+                "is_phone": bool(normalize_phone(identifier)),
+                "next": next_url,
+            },
+        )
+
+    return render(request, "registration/login.html", {"step": "identifier", "form": LoginIdentifierForm(), "next": next_url})
+
+
+@never_cache
+def whatsapp_otp_request(request):
+    if request.user.is_authenticated:
+        return redirect("dashboard")
+    if request.method == "POST":
+        if request.POST.get("resend") == "1":
+            digits = request.session.get("wa_otp_phone", "")
+            if not digits:
+                return redirect("login")
+            ok = _dispatch_whatsapp_otp(request, digits)
+            return redirect("whatsapp_otp_verify" if ok else "login")
+        if request.POST.get("from_login") == "1":
+            digits = normalize_phone(request.session.get("login_identifier", ""))
+            if not digits:
+                messages.error(request, "Aucun numéro de téléphone valide n'est sélectionné.")
+                return redirect("login")
+            ok = _dispatch_whatsapp_otp(request, digits)
+            return redirect("whatsapp_otp_verify" if ok else "login")
+        form = WhatsAppOTPRequestForm(request.POST)
+        if form.is_valid():
+            ok = _dispatch_whatsapp_otp(request, form.cleaned_data["phone"])
+            return redirect("whatsapp_otp_verify" if ok else "login")
+        messages.error(request, "Saisissez un numéro de téléphone valide.")
+        return redirect("login")
+    return redirect("login")
+
+
+@never_cache
+def whatsapp_otp_verify(request):
+    if request.user.is_authenticated:
+        return redirect("dashboard")
+    digits = request.session.get("wa_otp_phone", "")
+    if not digits:
+        return redirect("login")
+    now = timezone.now()
+    otp = WhatsAppOTP.objects.select_related("user").filter(
+        phone=digits, used_at__isnull=True, expires_at__gt=now, attempts__lt=5
+    ).order_by("-created").first()
+    form = WhatsAppOTPVerifyForm(request.POST or None, user=otp.user if otp else None)
+    if request.method == "POST" and form.is_valid():
+        code = form.cleaned_data["code"]
+        new_password = form.cleaned_data["new_password1"]
+        if not otp or not check_password(code, otp.code_hash):
+            if otp:
+                WhatsAppOTP.objects.filter(pk=otp.pk).update(attempts=F("attempts") + 1)
+            form.add_error(None, "Code invalide ou expiré. Vérifiez le code reçu sur WhatsApp ou demandez-en un nouveau.")
+        else:
+            with transaction.atomic():
+                user = otp.user
+                otp.used_at = now
+                otp.save(update_fields=["used_at"])
+                WhatsAppOTP.objects.filter(user=user, used_at__isnull=True).exclude(pk=otp.pk).update(expires_at=now)
+                user.set_password(new_password)
+                user.save(update_fields=["password"])
+                target_obj = getattr(user, "member", None) or user
+                audit(user, "auth.whatsapp_otp_verified", target_obj, purpose=otp.purpose)
+            target = _safe_next_url(request) or reverse("dashboard")
+            for key in ("wa_otp_phone", "wa_otp_requested_at", "wa_otp_purpose", "login_identifier", "login_next"):
+                request.session.pop(key, None)
+            auth_login(request, user, backend="django.contrib.auth.backends.ModelBackend")
+            messages.success(
+                request,
+                "Votre mot de passe a été enregistré et vous êtes connecté(e). Vous pouvez désormais vous connecter avec votre numéro de téléphone et ce mot de passe.",
+            )
+            return redirect(target)
+    return render(
+        request,
+        "registration/whatsapp_otp_verify.html",
+        {
+            "form": form,
+            "masked_phone": mask_phone(digits),
+            "purpose": otp.purpose if otp else request.session.get("wa_otp_purpose", "first_login"),
+        },
+    )

@@ -1,1 +1,1 @@
-{% extends "base.html" %}{% block content %}<section class="shell section narrow"><h1>Page introuvable</h1><p>Cette ressource n'est pas disponible.</p><a href="{% url 'home' %}">Accueil</a></section>{% endblock %}
+{% extends "base.html" %}{% block title %}Page introuvable | DÈMÈYA{% endblock %}{% block content %}<section class="shell section narrow"><h1>Page introuvable</h1><p>Cette ressource n'est pas disponible.</p><div class="actions spaced"><a class="button outline" href="{% url 'home' %}">Accueil</a></div></section>{% endblock %}

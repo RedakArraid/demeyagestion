@@ -1,1 +1,54 @@
-{% extends "base.html" %}{% block content %}<section class="shell section narrow"><h1>Connexion</h1><p>Accédez à votre espace DÈMÈYA.</p><form method="post" class="card form">{% csrf_token %}{{ form.as_p }}<input type="hidden" name="next" value="{{ next }}"><button class="button" type="submit">Se connecter</button><a href="{% url 'password_reset' %}">Mot de passe oublié / première connexion</a></form></section>{% endblock %}
+{% extends "base.html" %}{% block title %}Connexion | DÈMÈYA{% endblock %}{% block content %}
+<section class="shell section narrow">
+  {% if step == "password" %}
+  <a class="back-link" href="{% url 'login' %}?reset=1">← Changer de numéro</a>
+  <h1>Entrez votre mot de passe</h1>
+  <p class="lead">Compte : <strong>{{ identifier }}</strong></p>
+  <form method="post" class="card form">
+    {% csrf_token %}
+    <input type="hidden" name="step" value="password">
+    <input type="hidden" name="next" value="{{ next }}">
+    {{ form.as_p }}
+    <div class="actions">
+      <button class="button" type="submit">Se connecter</button>
+    </div>
+  </form>
+
+  <div class="card">
+    <h3>Mot de passe oublié ?</h3>
+    <p class="muted">Recevez un code de vérification à 6 chiffres sur WhatsApp pour réinitialiser votre mot de passe, ou utilisez votre adresse e-mail.</p>
+    <div class="actions">
+      {% if is_phone %}
+      <form method="post" action="{% url 'whatsapp_otp_request' %}" class="inline">
+        {% csrf_token %}
+        <input type="hidden" name="from_login" value="1">
+        <button class="button whatsapp" type="submit">Recevoir un code sur WhatsApp</button>
+      </form>
+      {% endif %}
+      <a class="button outline" href="{% url 'password_reset' %}">Réinitialiser par e-mail</a>
+    </div>
+  </div>
+  {% else %}
+  <h1>Connexion</h1>
+  <p class="lead">Saisissez votre numéro de téléphone. Pour une première connexion, un code de vérification vous sera envoyé sur WhatsApp afin de définir votre mot de passe.</p>
+  <form method="post" class="card form">
+    {% csrf_token %}
+    <input type="hidden" name="next" value="{{ next }}">
+    {{ form.as_p }}
+    <div class="actions">
+      <button class="button" type="submit">Continuer</button>
+    </div>
+  </form>
+
+  {% if association.whatsapp_url %}
+  <div class="card">
+    <h3>Besoin d'aide ?</h3>
+    <p class="muted">Si votre numéro n'est pas encore enregistré dans l'association, contactez le secrétariat ou le bureau sur WhatsApp.</p>
+    <div class="actions">
+      <a class="button outline" href="{{ association.whatsapp_url }}" target="_blank" rel="noopener noreferrer">Nous contacter sur WhatsApp</a>
+    </div>
+  </div>
+  {% endif %}
+  {% endif %}
+</section>
+{% endblock %}

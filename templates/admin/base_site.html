@@ -1,0 +1,112 @@
+{% extends "admin/base.html" %}
+{% load static %}
+
+{% block title %}{% if subtitle %}{{ subtitle }} | {% endif %}{{ title }} | {{ site_title|default:_('Django site admin') }}{% endblock %}
+
+{% block extrastyle %}
+{{ block.super }}
+<style>
+  html[data-theme="light"],
+  :root {
+    --primary: #15467b;
+    --secondary: #102b52;
+    --accent: #ffffff;
+    --primary-fg: #ffffff;
+    --header-color: #dceaff;
+    --header-branding-color: #ffffff;
+    --header-bg: #102b52;
+    --header-link-color: #ffffff;
+    --breadcrumbs-fg: #dceaff;
+    --breadcrumbs-link-fg: #ffffff;
+    --breadcrumbs-bg: #15467b;
+    --link-fg: #1766ad;
+    --link-hover-color: #102b52;
+    --link-selected-fg: #102b52;
+    --button-bg: #102b52;
+    --button-hover-bg: #183e73;
+    --default-button-bg: #1766ad;
+    --default-button-hover-bg: #102b52;
+    --delete-button-bg: #b81f36;
+    --delete-button-hover-bg: #97182b;
+    --hairline-color: #dce4ec;
+    --border-color: #b9c9d8;
+    --darkened-bg: #f5f7fa;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --primary: #15467b;
+      --secondary: #102b52;
+      --header-bg: #102b52;
+      --breadcrumbs-bg: #15467b;
+      --link-fg: #7ec0ee;
+      --link-hover-color: #b7dcfa;
+      --delete-button-bg: #b81f36;
+      --delete-button-hover-bg: #97182b;
+    }
+  }
+
+  html[data-theme="dark"] {
+    --primary: #15467b;
+    --secondary: #102b52;
+    --header-bg: #102b52;
+    --breadcrumbs-bg: #15467b;
+    --link-fg: #7ec0ee;
+    --link-hover-color: #b7dcfa;
+    --delete-button-bg: #b81f36;
+    --delete-button-hover-bg: #97182b;
+  }
+
+  #header {
+    border-bottom: 3px solid #b81f36;
+  }
+
+  #site-name a {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 700;
+  }
+
+  #site-name img {
+    display: block;
+    width: 24px;
+    height: 24px;
+  }
+
+  .admin-space-link {
+    margin-right: 8px;
+    font-weight: 600;
+  }
+
+  select.phone-cc {
+    margin-right: 8px;
+    max-width: 220px;
+  }
+
+  input.phone-num {
+    max-width: 240px;
+  }
+</style>
+{% endblock %}
+
+{% block branding %}
+<div id="site-name">
+  <a href="{% url 'admin:index' %}">
+    <img src="{% static 'mark.svg' %}" alt="" width="24" height="24">
+    <span>{{ site_header|default:_('Django administration') }}</span>
+  </a>
+</div>
+{% if user.is_anonymous %}
+  {% include "admin/color_theme_toggle.html" %}
+{% endif %}
+{% endblock %}
+
+{% block userlinks %}
+  {% if user.is_authenticated %}
+    <a class="admin-space-link" href="{% url 'dashboard' %}">Mon espace</a> /
+  {% endif %}
+  {{ block.super }}
+{% endblock %}
+
+{% block nav-global %}{% endblock %}

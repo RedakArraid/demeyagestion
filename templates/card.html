@@ -1,1 +1,38 @@
-{% extends "base.html" %}{% block content %}<section class="shell section narrow"><a href="{% url 'dashboard' %}">← Mon espace</a><h1>Ma carte de membre</h1><div class="membership"><p>ASSOCIATION DÈMÈYA · RNA {{ association.rna }}</p><h2>{{ member.first_name }} {{ member.last_name }}</h2><p>{{ member.get_kind_display }} · Depuis le {{ member.joined|date:"d/m/Y" }}</p><small>{{ member.code }}</small></div><p>La carte PDF comporte un QR code de vérification d'adhésion.</p><a class="button" href="{% url 'card_pdf' %}">Télécharger ma carte PDF</a></section>{% endblock %}
+{% extends "base.html" %}{% block title %}Ma carte de membre | DÈMÈYA{% endblock %}{% block content %}
+<section class="shell section">
+  <a class="back-link" href="{% url 'dashboard' %}">← Mon espace</a>
+  <span class="eyebrow">CARTE OFFICIELLE</span>
+  <h1>Ma carte de membre</h1>
+  <p class="lead">Votre carte nominative intègre votre photo, votre statut et un QR code de vérification dans la version PDF.</p>
+
+  <div class="card-page-grid spaced">
+    <div class="id-card-stage">
+      {% include "_member_card.html" %}
+      <div class="actions spaced">
+        <a class="button" href="{% url 'card_pdf' %}">Télécharger ma carte PDF</a>
+        <a class="button outline" href="{% url 'membership_certificate' %}">Télécharger l'attestation PDF</a>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Ma photo de membre</h2>
+      <p class="muted">Ajoutez ou mettez à jour la photo affichée sur votre carte numérique et sur votre carte PDF imprimable.</p>
+      <form method="post" enctype="multipart/form-data" class="form">
+        {% csrf_token %}
+        {{ photo_form.as_p }}
+        <div class="actions">
+          <button class="button" type="submit">{% if member.photo %}Remplacer ma photo{% else %}Enregistrer ma photo{% endif %}</button>
+        </div>
+      </form>
+      {% if member.photo %}
+      <form method="post" class="card-footer">
+        {% csrf_token %}
+        <input type="hidden" name="remove_photo" value="1">
+        <button class="button small outline" type="submit">Supprimer la photo</button>
+      </form>
+      {% endif %}
+      <p class="muted spaced">Votre photo reste privée : elle n'est visible que dans votre espace et sur votre carte PDF officielle.</p>
+    </div>
+  </div>
+</section>
+{% endblock %}

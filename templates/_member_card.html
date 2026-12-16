@@ -1,0 +1,66 @@
+{% load static %}
+<article class="id-card{% if compact %} id-card--compact{% endif %}" aria-label="Carte de membre DÈMÈYA">
+  <div class="id-card-header">
+    <div class="id-card-logo">
+      <img src="{% static 'logo.webp' %}" alt="Logo DÈMÈYA" width="52" height="39">
+    </div>
+    <div class="id-card-brand">
+      <strong>ASSOCIATION DÈMÈYA</strong>
+      <span>L'entraide dans la fraternité</span>
+    </div>
+    <span class="id-card-rna">CARTE DE MEMBRE · RNA {{ association.rna }}</span>
+  </div>
+
+  <div class="id-card-body">
+    <div class="id-card-photo" id="member-card-photo-box">
+      {% if member.photo %}
+      <img id="member-card-photo-preview" src="{% url 'member_portrait' %}?v={{ member.photo.name|urlencode }}" alt="Photo de {{ member.first_name }} {{ member.last_name }}">
+      {% else %}
+      <img id="member-card-photo-preview" src="" alt="Aperçu de la photo" hidden>
+      <div class="id-card-placeholder" id="member-card-photo-placeholder">
+        <svg viewBox="0 0 64 64" width="44" height="44" aria-hidden="true">
+          <circle cx="32" cy="24" r="12" fill="currentColor" opacity=".32"/>
+          <path d="M12 56c0-11 9-18 20-18s20 7 20 18" fill="currentColor" opacity=".24"/>
+        </svg>
+        <span>PHOTO</span>
+      </div>
+      {% endif %}
+    </div>
+
+    <div class="id-card-fields">
+      <div class="id-field">
+        <span class="id-field-label">NOM &amp; PRÉNOMS</span>
+        <strong class="id-field-value id-field-name">{{ member.last_name|upper }} {{ member.first_name }}</strong>
+      </div>
+
+      <div class="id-field">
+        <span class="id-field-label">NUMÉRO MATRICULE</span>
+        <code class="id-field-code">{{ member.code }}</code>
+      </div>
+
+      <div class="id-card-meta">
+        <div class="id-field">
+          <span class="id-field-label">STATUT</span>
+          <span class="badge {% if member.kind == 'active' %}ok{% elif member.kind == 'volunteer' %}info{% else %}neutral{% endif %}">Membre {{ member.get_kind_display|lower }}</span>
+        </div>
+        <div class="id-field">
+          <span class="id-field-label">DATE D'ADHÉSION</span>
+          <strong class="id-field-value">{{ member.joined|date:"d/m/Y" }}</strong>
+        </div>
+      </div>
+
+      <div class="id-card-role">{{ member_role|default:"Membre"|upper }}</div>
+    </div>
+  </div>
+
+  <div class="id-card-footer">
+    <span class="id-card-status">{% if member.active %}Adhésion active{% else %}Adhésion terminée{% endif %}</span>
+    {% if compact and member.active %}
+    <div class="actions">
+      <a class="button small white" href="{% url 'member_card' %}">Voir ma carte &amp; photo</a>
+      <a class="button small light outline" href="{% url 'card_pdf' %}">Carte PDF</a>
+      <a class="button small light outline" href="{% url 'membership_certificate' %}">Attestation PDF</a>
+    </div>
+    {% endif %}
+  </div>
+</article>

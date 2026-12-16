@@ -1,25 +1,169 @@
 {% extends "base.html" %}{% block title %}Mon espace | DÈMÈYA{% endblock %}{% block content %}
-<section class="shell section"><span class="eyebrow">ESPACE SÉCURISÉ</span><div class="between"><div><h1>Bonjour{% if member %}, {{ member.first_name }}{% endif %}</h1><p class="muted">Votre espace de gestion DÈMÈYA · {{ year }}</p></div>{% if roles %}<a class="button" href="{% url 'admin:index' %}">Administration →</a>{% endif %}{% if board_access %}<a class="button outline" href="{% url 'status_cases' %}">Statuts, rappels et votes</a>{% endif %}</div>
-<form method="get" class="actions spaced"><label for="annee">Exercice :</label><select name="annee" id="annee">{% for y in years %}<option value="{{ y }}"{% if y == year %} selected{% endif %}>{{ y }}</option>{% endfor %}</select><button class="button small outline" type="submit">Afficher</button></form>
-{% if finance %}<h2>Trésorerie et suivi financier</h2><div class="grid four">
-<div class="kpi"><span>Trésorerie théorique</span><strong>{{ cash|floatformat:2 }} €</strong><small>Solde des écritures</small></div>
-<div class="kpi"><span>Cotisations échues dues</span><strong>{{ debt|floatformat:2 }} €</strong></div>
-<div class="kpi"><span>Capital des prêts en cours</span><strong>{{ loans_out|floatformat:2 }} €</strong></div>
-<div class="kpi"><span>Paiements à vérifier</span><strong>{{ pending_payments }}</strong></div>
-</div><div class="card"><h3>Exercice {{ year }}</h3><div class="grid three"><p>Recettes<br><strong>{{ finance_summary.incoming|floatformat:2 }} €</strong></p><p>Décaissements<br><strong>{{ finance_summary.outgoing|floatformat:2 }} €</strong></p><p>Variation<br><strong>{{ finance_summary.change|floatformat:2 }} €</strong></p></div>
-{% if finance_summary.policy %}<p>Répartition indicative sur les recettes éligibles : activités {{ finance_summary.activity_allocation|floatformat:2 }} € · réserve {{ finance_summary.reserve_allocation|floatformat:2 }} €.</p>{% endif %}<p>{{ pending_bank }} lignes bancaires à rapprocher · {{ pending_loans }} demandes de prêt en attente</p><div class="actions"><a class="button" href="{% url 'finance_report' year %}">Rapport financier PDF</a><a class="button outline" href="{% url 'budget_report' year %}">Budget prévisionnel PDF</a><a class="button outline" href="{% url 'ledger_csv' year %}">Journal CSV</a><a class="button outline" href="{% url 'ledger_xlsx' year %}">Journal Excel</a><a class="button outline" href="{% url 'reconcile' %}">Rapprochement</a><a href="{% url 'admin:gestion_payment_changelist' %}?state__exact=pending">Vérifier les déclarations en attente</a><a href="{% url 'admin:gestion_payment_add' %}">Saisir un paiement reçu</a><a href="{% url 'admin:gestion_ledgerentry_add' %}">Nouvelle écriture</a></div><form class="actions spaced" action="{% url 'finance_report' year %}" method="get"><label for="month">Bilan mensuel :</label><select name="month" id="month">{% for month in months %}<option value="{{ month }}">{{ month|stringformat:"02d" }}</option>{% endfor %}</select><button class="button small outline" type="submit">PDF du mois</button></form></div>{% endif %}
-{% if report_activity %}<h2>Vie associative</h2><div class="grid four"><div class="kpi"><span>Adhésions en cours</span><strong>{{ member_count }}</strong></div><div class="kpi"><span>Candidatures</span><strong>{{ admission_count }}</strong></div><div class="kpi"><span>Demandes d'aide</span><strong>{{ aid_count }}</strong></div><div class="kpi"><span>Activités réalisées</span><strong>{{ activity_count }}</strong></div></div><p><a class="button outline" href="{% url 'activity_report' year %}">Rapport d'activité PDF</a> · {{ meeting_count }} réunion(s)</p>{% endif %}
-{% if member %}<h2>Mon adhésion</h2><div class="grid two"><div class="membership"><p>DÈMÈYA · CARTE DE MEMBRE</p><h2>{{ member.first_name }} {{ member.last_name }}</h2><p>{{ member.get_kind_display }} · {{ member.joined|date:"d/m/Y" }}</p><small>{{ member.code }}</small>{% if member.active %}<a class="button small white" href="{% url 'member_card' %}">Voir ma carte</a> <a class="button small white" href="{% url 'membership_certificate' %}">Attestation PDF</a>{% else %}<p>Adhésion terminée</p>{% endif %}</div>
-<div class="card"><h3>Mes cotisations</h3><p>Versées pour {{ year }} : <strong>{{ paid|floatformat:2 }} €</strong></p><p>Échéances impayées : <strong>{{ outstanding|floatformat:2 }} €</strong></p><p class="muted">Seuls les paiements validés par le trésorier réduisent les échéances dues.</p></div></div>
-{% if can_declare_payment %}<div class="card"><h3>Régler ou déclarer mes cotisations</h3><p>Virement, espèces, chèque ou autre règlement auprès de DÈMÈYA : si vous avez déjà payé, déclarez votre règlement ici.</p><div class="actions"><a class="button" href="{% url 'member_action' 'payment' %}">Déclarer un paiement déjà effectué</a>{% if association.helloasso_dues_url %}<a class="button outline" href="{{ association.helloasso_dues_url }}" rel="noopener noreferrer">Payer en ligne via HelloAsso</a>{% endif %}</div>{% if association.helloasso_dues_url %}<p class="muted">Après votre règlement sur HelloAsso, revenez déclarer le montant destiné à DÈMÈYA (hors contribution volontaire) et la référence. La vérification reste manuelle.</p>{% endif %}</div>{% endif %}
-<div class="card"><h3>Ma situation associative</h3><p><strong>{{ member.get_kind_display }}</strong> · Statut depuis le {{ member.status_since|date:"d/m/Y" }} · Statut initial : {{ member.get_initial_kind_display }}</p>
-<p>Adhésion : {% if member.active %}en cours{% else %}terminée{% endif %} · Droit de vote en réunion/AG : {% if member.active and member.kind == "active" %}oui{% else %}non{% endif %}</p>
-{% if member.active %}<p>Cotisation mensuelle : {% if status_info.monthly != None %}{{ status_info.monthly|floatformat:2 }} €{% else %}exercice à paramétrer{% endif %}</p>{% endif %}
-{% if member.kind == "active" or member.kind == "volunteer" %}{% if status_info.valid %}<p>Bascules approuvées : {{ status_info.count }} · Bascules du cycle initial restantes : {{ status_info.initial_remaining }} · Retours actifs initiaux restants : {{ status_info.initial_returns_remaining }}</p>{% if status_info.next_return %}<p>Nouvelle demande de retour actif possible à partir du {{ status_info.next_return|date:"d/m/Y" }}, sous réserve des cotisations dues et du vote.</p>{% endif %}{% else %}<p>Registre des bascules à vérifier.</p>{% endif %}{% endif %}
-{% if member.active and member.kind == "active" %}<p>Accès aux aides : {% if status_info.aid_eligible %}conditions standard remplies à ce jour (décision et fonds nécessaires){% else %}conditions standard non confirmées{% endif %}.</p>{% if status_info.aid_date %}<p>Fin théorique de carence : {{ status_info.aid_date|date:"d/m/Y" }} ({{ status_info.aid_delay }} mois).</p>{% endif %}{% for reason in status_info.aid_reasons %}<p class="muted">{{ reason }}</p>{% endfor %}{% else %}<p>Pas d'accès aux aides financières réservées aux membres actifs.</p>{% endif %}
-{% if status_info.pending %}<p>Demande en cours : <a href="{% url 'status_case' status_info.pending.pk %}">suivre le dossier</a></p>{% endif %}</div>
-{% if member.active %}<div class="actions spaced"><a class="button outline" href="{% url 'member_action' 'donation' %}">Déclarer un don déjà effectué</a><a class="button outline" href="{% url 'member_action' 'event' %}">Déclarer un événement familial</a>{% if member.kind == "active" %}<a class="button outline" href="{% url 'member_action' 'aid' %}">Demander une aide</a>{% endif %}<a class="button outline" href="{% url 'member_action' 'loan' %}">Demander un prêt</a>{% if member.kind == "active" or member.kind == "volunteer" %}{% if not status_info.pending %}<a class="button outline" href="{% url 'member_action' 'status' %}">Demander un changement de statut</a>{% endif %}{% endif %}<a href="{% url 'member_action' 'profile' %}">Mon profil</a>{% if association.donation_url %}<a href="{{ association.donation_url }}" rel="noopener noreferrer">Faire un don</a>{% endif %}</div>{% endif %}
-<h3>Échéances de {{ year }}</h3><div class="table-wrap"><table><thead><tr><th>Période</th><th>Type</th><th>Dû</th><th>Payé</th><th>Reste</th></tr></thead><tbody>{% for d in dues %}<tr><td>{{ d.period|date:"m/Y" }}</td><td>{{ d.get_kind_display }}</td><td>{{ d.amount }} €</td><td>{{ d.paid }} €</td><td>{{ d.outstanding }} €</td></tr>{% empty %}<tr><td colspan="5">Aucune échéance générée.</td></tr>{% endfor %}</tbody></table></div>
-<h3>Mes déclarations de paiement</h3><div class="table-wrap"><table><thead><tr><th>Date</th><th>Motif</th><th>Montant</th><th>Moyen</th><th>Référence</th><th>État</th><th>Justificatif</th><th>Reçu</th></tr></thead><tbody>{% for p in payments %}<tr><td>{{ p.date|date:"d/m/Y" }}</td><td>{{ p.get_purpose_display }}</td><td>{{ p.amount }} €</td><td>{{ p.get_method_display }}</td><td>{{ p.reference|default:"—" }}</td><td>{% if p.state == "pending" %}En attente de vérification{% else %}{{ p.get_state_display }}{% endif %}</td><td>{% if p.proof %}<a href="{% url 'private_download' 'payment' p.pk %}">Consulter</a>{% else %}—{% endif %}</td><td>{% if p.state == "validated" %}<a href="{% url 'payment_receipt' p.pk %}">PDF</a>{% else %}—{% endif %}</td></tr>{% empty %}<tr><td colspan="8">Aucun paiement déclaré.</td></tr>{% endfor %}</tbody></table></div>
-<div class="grid two"><div class="card"><h3>Mes événements familiaux</h3>{% for e in events %}<p>{{ e.get_kind_display }} · {{ e.date|date:"d/m/Y" }} · {{ e.get_state_display }}</p>{% empty %}<p>Aucun événement déclaré.</p>{% endfor %}</div><div class="card"><h3>Mes aides</h3>{% for a in aids %}<p>{{ a.get_kind_display }} · {{ a.amount_requested }} € · {{ a.get_state_display }}</p>{% empty %}<p>Aucune demande.</p>{% endfor %}</div><div class="card"><h3>Mes prêts</h3>{% for l in loans %}<p>{{ l.requested }} € · {{ l.get_state_display }} · Reste {{ l.outstanding }} €</p>{% for i in l.installments.all %}<small>{{ i.deadline|date:"d/m/Y" }} : {{ i.amount }} €<br></small>{% endfor %}{% empty %}<p>Aucun prêt.</p>{% endfor %}</div><div class="card"><h3>Mes changements de statut</h3>{% for c in changes %}<p><a href="{% url 'status_case' c.pk %}">{{ c.get_previous_display }} → {{ c.get_target_display }}</a> · {{ c.get_decision_display }}{% if c.effective %} · {{ c.effective|date:"d/m/Y" }}{% endif %}</p>{% empty %}<p>Aucune demande.</p>{% endfor %}</div><div class="card"><h3>Mes notifications</h3>{% for n in notifications %}<p>{% if not n.read %}<strong>Nouveau · </strong>{% endif %}{{ n.message }}</p>{% empty %}<p>Aucune notification.</p>{% endfor %}<form method="post" action="{% url 'read_notifications' %}">{% csrf_token %}<button class="link-button" type="submit">Marquer comme lues</button></form></div></div>
-{% elif not roles %}<div class="card"><p>Votre compte n'est pas encore rattaché à une fiche membre. Contactez le secrétariat.</p></div>{% endif %}</section>{% endblock %}
+<section class="shell section">
+  <span class="eyebrow">ESPACE SÉCURISÉ</span>
+  <div class="between">
+    <div>
+      <h1>Bonjour{% if member %}, {{ member.first_name }}{% endif %}</h1>
+      <p class="muted">Votre espace de gestion DÈMÈYA · {{ year }}</p>
+    </div>
+    {% if roles or board_access %}
+    <div class="actions">
+      {% if roles %}<a class="button" href="{% url 'admin:index' %}">Administration →</a>{% endif %}
+      {% if board_access %}<a class="button outline" href="{% url 'status_cases' %}">Statuts, rappels et votes</a>{% endif %}
+    </div>
+    {% endif %}
+  </div>
+
+  <form method="get" class="actions spaced">
+    <label for="annee">Exercice :</label>
+    <select name="annee" id="annee">{% for y in years %}<option value="{{ y }}"{% if y == year %} selected{% endif %}>{{ y }}</option>{% endfor %}</select>
+    <button class="button small outline" type="submit">Afficher</button>
+  </form>
+
+  {% if finance %}
+  <h2>Trésorerie et suivi financier</h2>
+  <div class="grid four">
+    <div class="kpi"><span>Trésorerie théorique</span><strong>{{ cash|floatformat:2 }} €</strong><small>Solde des écritures</small></div>
+    <div class="kpi"><span>Cotisations échues dues</span><strong>{{ debt|floatformat:2 }} €</strong></div>
+    <div class="kpi"><span>Capital des prêts en cours</span><strong>{{ loans_out|floatformat:2 }} €</strong></div>
+    <div class="kpi"><span>Paiements à vérifier</span><strong>{{ pending_payments }}</strong></div>
+  </div>
+  <div class="card">
+    <h3>Exercice {{ year }}</h3>
+    <div class="grid three">
+      <div class="metric"><span>Recettes</span><strong>{{ finance_summary.incoming|floatformat:2 }} €</strong></div>
+      <div class="metric"><span>Décaissements</span><strong>{{ finance_summary.outgoing|floatformat:2 }} €</strong></div>
+      <div class="metric"><span>Variation</span><strong>{{ finance_summary.change|floatformat:2 }} €</strong></div>
+    </div>
+    {% if finance_summary.policy %}<p>Répartition indicative sur les recettes éligibles : activités {{ finance_summary.activity_allocation|floatformat:2 }} € · réserve {{ finance_summary.reserve_allocation|floatformat:2 }} €.</p>{% endif %}
+    <p class="muted">{{ pending_bank }} lignes bancaires à rapprocher · {{ pending_loans }} demandes de prêt en attente · {{ pending_public_donations }} dons publics à vérifier</p>
+    <div class="actions">
+      <a class="button" href="{% url 'finance_report' year %}">Rapport financier PDF</a>
+      <a class="button outline" href="{% url 'budget_report' year %}">Budget prévisionnel PDF</a>
+      <a class="button outline" href="{% url 'ledger_csv' year %}">Journal CSV</a>
+      <a class="button outline" href="{% url 'ledger_xlsx' year %}">Journal Excel</a>
+      <a class="button outline" href="{% url 'reconcile' %}">Rapprochement</a>
+    </div>
+    <div class="actions card-actions-sep">
+      <a class="button small outline" href="{% url 'admin:gestion_payment_changelist' %}?state__exact=pending">Vérifier les déclarations en attente</a>
+      <a class="button small outline" href="{% url 'admin:gestion_publicdonation_changelist' %}?state__exact=pending">Dons publics en attente</a>
+      <a class="button small outline" href="{% url 'admin:gestion_payment_add' %}">Saisir un paiement reçu</a>
+      <a class="button small outline" href="{% url 'admin:gestion_ledgerentry_add' %}">Nouvelle écriture</a>
+    </div>
+    <form class="actions card-footer" action="{% url 'finance_report' year %}" method="get">
+      <label for="month">Bilan mensuel :</label>
+      <select name="month" id="month">{% for month in months %}<option value="{{ month }}">{{ month|stringformat:"02d" }}</option>{% endfor %}</select>
+      <button class="button small outline" type="submit">PDF du mois</button>
+    </form>
+  </div>
+  {% endif %}
+
+  {% if report_activity %}
+  <h2>Vie associative</h2>
+  <div class="grid four">
+    <div class="kpi"><span>Adhésions en cours</span><strong>{{ member_count }}</strong></div>
+    <div class="kpi"><span>Candidatures</span><strong>{{ admission_count }}</strong></div>
+    <div class="kpi"><span>Demandes d'aide</span><strong>{{ aid_count }}</strong></div>
+    <div class="kpi"><span>Activités réalisées</span><strong>{{ activity_count }}</strong></div>
+  </div>
+  <div class="actions">
+    {% if administration %}
+    <a class="button" href="{% url 'admin:gestion_member_add' %}">+ Ajouter un membre</a>
+    <a class="button outline" href="{% url 'admin:gestion_admission_changelist' %}?decision__exact=pending">Gérer les candidatures{% if admission_count %} ({{ admission_count }}){% endif %}</a>
+    {% endif %}
+    <a class="button outline" href="{% url 'activity_report' year %}">Rapport d'activité PDF</a>
+    <span class="muted">{{ meeting_count }} réunion(s)</span>
+  </div>
+  {% endif %}
+
+  {% if member %}
+  <h2>Mon adhésion</h2>
+  <div class="grid two">
+    {% include "_member_card.html" with compact=True %}
+    <div class="card">
+      <h3>Mes cotisations</h3>
+      <p>Versées pour {{ year }} : <strong>{{ paid|floatformat:2 }} €</strong></p>
+      <p>Échéances impayées : <strong>{{ outstanding|floatformat:2 }} €</strong></p>
+      <p class="muted">Seuls les paiements validés par le trésorier réduisent les échéances dues.</p>
+    </div>
+  </div>
+
+  {% if can_declare_payment %}
+  <div class="card">
+    <h3>Régler ou déclarer mes cotisations</h3>
+    <p>Virement, espèces, chèque ou autre règlement auprès de DÈMÈYA : si vous avez déjà payé, déclarez votre règlement ici.</p>
+    <div class="actions">
+      <a class="button" href="{% url 'member_action' 'payment' %}">Déclarer un paiement déjà effectué</a>
+      {% if association.helloasso_dues_url %}<a class="button outline" href="{{ association.helloasso_dues_url }}" rel="noopener noreferrer">Payer en ligne via HelloAsso</a>{% endif %}
+    </div>
+    {% if association.helloasso_dues_url %}<p class="muted">Après votre règlement sur HelloAsso, revenez déclarer le montant destiné à DÈMÈYA (hors contribution volontaire) et la référence. La vérification reste manuelle.</p>{% endif %}
+  </div>
+  {% endif %}
+
+  <div class="card">
+    <h3>Ma situation associative</h3>
+    <p><span class="badge {% if member.kind == 'active' %}ok{% elif member.kind == 'volunteer' %}info{% else %}neutral{% endif %}">{{ member.get_kind_display }}</span> · Statut depuis le {{ member.status_since|date:"d/m/Y" }} · Statut initial : {{ member.get_initial_kind_display }}</p>
+    <p>Adhésion : {% if member.active %}en cours{% else %}terminée{% endif %} · Droit de vote en réunion/AG : {% if member.active and member.kind == "active" %}oui{% else %}non{% endif %}</p>
+    {% if member.active %}<p>Cotisation mensuelle : {% if status_info.monthly != None %}{{ status_info.monthly|floatformat:2 }} €{% else %}exercice à paramétrer{% endif %}</p>{% endif %}
+    {% if member.kind == "active" or member.kind == "volunteer" %}
+      {% if status_info.valid %}
+      <p>Bascules approuvées : {{ status_info.count }} · Bascules du cycle initial restantes : {{ status_info.initial_remaining }} · Retours actifs initiaux restants : {{ status_info.initial_returns_remaining }}</p>
+      {% if status_info.next_return %}<p>Nouvelle demande de retour actif possible à partir du {{ status_info.next_return|date:"d/m/Y" }}, sous réserve des cotisations dues et du vote.</p>{% endif %}
+      {% else %}<p>Registre des bascules à vérifier.</p>{% endif %}
+    {% endif %}
+    {% if member.active and member.kind == "active" %}
+      <p>Accès aux aides : {% if status_info.aid_eligible %}conditions standard remplies à ce jour (décision et fonds nécessaires){% else %}conditions standard non confirmées{% endif %}.</p>
+      {% if status_info.aid_date %}<p>Fin théorique de carence : {{ status_info.aid_date|date:"d/m/Y" }} ({{ status_info.aid_delay }} mois).</p>{% endif %}
+      {% for reason in status_info.aid_reasons %}<p class="muted">{{ reason }}</p>{% endfor %}
+    {% else %}
+      <p>Pas d'accès aux aides financières réservées aux membres actifs.</p>
+    {% endif %}
+    {% if status_info.pending %}<p>Demande en cours : <a href="{% url 'status_case' status_info.pending.pk %}">suivre le dossier</a></p>{% endif %}
+  </div>
+
+  {% if member.active %}
+  <div class="actions spaced">
+    <a class="button outline" href="{% url 'member_action' 'donation' %}">Déclarer un don déjà effectué</a>
+    <a class="button outline" href="{% url 'member_action' 'event' %}">Déclarer un événement familial</a>
+    {% if member.kind == "active" %}<a class="button outline" href="{% url 'member_action' 'aid' %}">Demander une aide</a>{% endif %}
+    <a class="button outline" href="{% url 'member_action' 'loan' %}">Demander un prêt</a>
+    {% if member.kind == "active" or member.kind == "volunteer" %}{% if not status_info.pending %}<a class="button outline" href="{% url 'member_action' 'status' %}">Demander un changement de statut</a>{% endif %}{% endif %}
+    <a class="button outline" href="{% url 'member_action' 'profile' %}">Mon profil</a>
+    <a class="button red" href="{% url 'donate' %}">Faire un don</a>
+  </div>
+  {% endif %}
+
+  <h3>Échéances de {{ year }}</h3>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Période</th><th>Type</th><th class="num-cell">Dû</th><th class="num-cell">Payé</th><th class="num-cell">Reste</th></tr></thead>
+      <tbody>{% for d in dues %}<tr><td>{{ d.period|date:"m/Y" }}</td><td>{{ d.get_kind_display }}</td><td class="num-cell">{{ d.amount|floatformat:2 }} €</td><td class="num-cell">{{ d.paid|floatformat:2 }} €</td><td class="num-cell">{{ d.outstanding|floatformat:2 }} €</td></tr>{% empty %}<tr><td colspan="5">Aucune échéance générée.</td></tr>{% endfor %}</tbody>
+    </table>
+  </div>
+
+  <h3>Mes déclarations de paiement</h3>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Date</th><th>Motif</th><th class="num-cell">Montant</th><th>Moyen</th><th>Référence</th><th>État</th><th>Justificatif</th><th>Reçu</th></tr></thead>
+      <tbody>{% for p in payments %}<tr><td>{{ p.date|date:"d/m/Y" }}</td><td>{{ p.get_purpose_display }}</td><td class="num-cell">{{ p.amount|floatformat:2 }} €</td><td>{{ p.get_method_display }}</td><td>{{ p.reference|default:"—" }}</td><td><span class="badge {% if p.state == 'validated' %}ok{% elif p.state == 'pending' %}warn{% else %}bad{% endif %}">{% if p.state == "pending" %}En attente de vérification{% else %}{{ p.get_state_display }}{% endif %}</span></td><td>{% if p.proof %}<a href="{% url 'private_download' 'payment' p.pk %}">Consulter</a>{% else %}—{% endif %}</td><td>{% if p.state == "validated" %}<a href="{% url 'payment_receipt' p.pk %}">PDF</a>{% else %}—{% endif %}</td></tr>{% empty %}<tr><td colspan="8">Aucun paiement déclaré.</td></tr>{% endfor %}</tbody>
+    </table>
+  </div>
+
+  <div class="grid two">
+    <div class="card"><h3>Mes événements familiaux</h3>{% for e in events %}<p>{{ e.get_kind_display }} · {{ e.date|date:"d/m/Y" }} · <span class="badge {% if e.state == 'handled' %}ok{% else %}info{% endif %}">{{ e.get_state_display }}</span></p>{% empty %}<p class="muted">Aucun événement déclaré.</p>{% endfor %}</div>
+    <div class="card"><h3>Mes aides</h3>{% for a in aids %}<p>{{ a.get_kind_display }} · {{ a.amount_requested|floatformat:2 }} € · <span class="badge {% if a.state == 'approved' or a.state == 'paid' %}ok{% elif a.state == 'pending' %}warn{% else %}bad{% endif %}">{{ a.get_state_display }}</span></p>{% empty %}<p class="muted">Aucune demande.</p>{% endfor %}</div>
+    <div class="card"><h3>Mes prêts</h3>{% for l in loans %}<p>{{ l.requested|floatformat:2 }} € · <span class="badge {% if l.state == 'approved' or l.state == 'paid' or l.state == 'closed' %}ok{% elif l.state == 'pending' %}warn{% else %}bad{% endif %}">{{ l.get_state_display }}</span> · Reste {{ l.outstanding|floatformat:2 }} €</p>{% for i in l.installments.all %}<small>{{ i.deadline|date:"d/m/Y" }} : {{ i.amount|floatformat:2 }} €<br></small>{% endfor %}{% empty %}<p class="muted">Aucun prêt.</p>{% endfor %}</div>
+    <div class="card"><h3>Mes changements de statut</h3>{% for c in changes %}<p><a href="{% url 'status_case' c.pk %}">{{ c.get_previous_display }} → {{ c.get_target_display }}</a> · <span class="badge {% if c.decision == 'approved' %}ok{% elif c.decision == 'pending' %}warn{% else %}bad{% endif %}">{{ c.get_decision_display }}</span>{% if c.effective %} · {{ c.effective|date:"d/m/Y" }}{% endif %}</p>{% empty %}<p class="muted">Aucune demande.</p>{% endfor %}</div>
+    <div class="card span-full">
+      <h3>Mes notifications</h3>
+      {% for n in notifications %}<p>{% if not n.read %}<span class="badge info">Nouveau</span> {% endif %}{{ n.message }}</p>{% empty %}<p class="muted">Aucune notification.</p>{% endfor %}
+      {% if notifications %}
+      <form method="post" action="{% url 'read_notifications' %}" class="card-footer">{% csrf_token %}<button class="link-button" type="submit">Marquer comme lues</button></form>
+      {% endif %}
+    </div>
+  </div>
+  {% elif not roles %}
+  <div class="card"><p>Votre compte n'est pas encore rattaché à une fiche membre. Contactez le secrétariat.</p></div>
+  {% endif %}
+</section>
+{% endblock %}

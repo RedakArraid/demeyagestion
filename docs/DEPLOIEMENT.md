@@ -11,3 +11,34 @@ Aucune instance hébergée n'est créée par le dépôt. Ne pas utiliser des don
 - Exécuter migrations et tests en préproduction ; vérifier la cohérence des montants avec le trésorier, les accès avec des comptes séparés, les envois SMTP et les PDF, et tester les sauvegardes avant ouverture.
 - Planificateur externe : lancer la commande relances quotidiennement pour les notifications internes. Vérifier les échéances et mandats, effectuer les rappels statutaires écrits et conserver les références des décisions.
 - `python manage.py check --deploy` en environnement de production. Réaliser un audit indépendant avant accès public.
+
+## Déploiement sur `associationdemeya.com` (Docker Compose + Reverse Proxy TLS + OpenWA)
+
+1. Configurer `.env` sur le VPS :
+   - `DJANGO_DEBUG=0`
+   - `DJANGO_SECRET_KEY=<secret fort >= 64 caractères>`
+   - `DJANGO_ALLOWED_HOSTS=associationdemeya.com,www.associationdemeya.com`
+   - `DJANGO_CSRF_TRUSTED_ORIGINS=https://associationdemeya.com,https://www.associationdemeya.com`
+   - `DJANGO_TRUST_PROXY=1` (si Nginx/Caddy termine TLS et écrase `X-Forwarded-Proto`)
+   - `ASSOCIATION_PHONE=+33 6 52 68 98 95` et `ASSOCIATION_WHATSAPP=+33 6 52 68 98 95`
+   - `OPENWA_URL=http://<hote-openwa>:<port>` (ou endpoint `/api/sessions/<session>/messages/send-text` avec `OPENWA_API_FORMAT=session_api`) et `OPENWA_API_KEY=<clé>`
+2. Reverse proxy Nginx devant `127.0.0.1:8000` avec certificat Let's Encrypt :
+   ```nginx
+   server {
+       listen 443 ssl http2;
+       server_name associationdemeya.com www.associationdemeya.com;
+       client_max_body_size 15M;
+       location / {
+           proxy_pass http://127.0.0.1:8000;
+           proxy_set_header Host $host;
+           proxy_set_header X-Forwarded-Proto https;
+           proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+       }
+   }
+   ```
+3. Démarrage et contrôle :
+   ```sh
+   docker compose up -d --build
+   docker compose exec -T web python manage.py migrate
+   docker compose exec -T web python manage.py check --deploy
+   ```

@@ -3,3 +3,221 @@
 if ("serviceWorker" in navigator && window.isSecureContext) {
   navigator.serviceWorker.register("/sw.js", {scope: "/"}).catch(() => {});
 }
+
+document.addEventListener("DOMContentLoaded", () => {
+  const header = document.querySelector(".site-header");
+  const toggle = document.querySelector(".nav-toggle");
+  const nav = document.getElementById("main-nav");
+  if (header && toggle && nav) {
+    header.classList.add("js-nav");
+    const closeMenu = () => {
+      header.classList.remove("nav-open");
+      toggle.setAttribute("aria-expanded", "false");
+    };
+
+    toggle.addEventListener("click", () => {
+      const isOpen = header.classList.toggle("nav-open");
+      toggle.setAttribute("aria-expanded", String(isOpen));
+    });
+
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && header.classList.contains("nav-open")) {
+        closeMenu();
+        toggle.focus();
+      }
+    });
+  }
+
+  const sidebar = document.querySelector(".app-sidebar");
+  const sidebarToggle = document.querySelector(".sidebar-toggle");
+  const sidebarNav = document.getElementById("sidebar-nav");
+  if (sidebar && sidebarToggle && sidebarNav) {
+    sidebar.classList.add("js-sidebar");
+    const closeSidebar = () => {
+      sidebar.classList.remove("sidebar-open");
+      sidebarToggle.setAttribute("aria-expanded", "false");
+    };
+
+    sidebarToggle.addEventListener("click", () => {
+      const isOpen = sidebar.classList.toggle("sidebar-open");
+      sidebarToggle.setAttribute("aria-expanded", String(isOpen));
+    });
+
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && sidebar.classList.contains("sidebar-open")) {
+        closeSidebar();
+        sidebarToggle.focus();
+      }
+    });
+  }
+
+  const photoInput = document.getElementById("id_card_photo");
+  const preview = document.getElementById("member-card-photo-preview");
+  const placeholder = document.getElementById("member-card-photo-placeholder");
+  if (photoInput && preview) {
+    let previewUrl = null;
+    photoInput.addEventListener("change", () => {
+      const file = photoInput.files && photoInput.files[0];
+      if (!file) return;
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      previewUrl = URL.createObjectURL(file);
+      preview.src = previewUrl;
+      preview.hidden = false;
+      if (placeholder) placeholder.hidden = true;
+    });
+  }
+
+  const amountInput = document.getElementById("id_amount");
+  const amountChips = document.querySelectorAll(".amount-chip[data-amount]");
+  if (amountInput && amountChips.length) {
+    const syncChips = () => {
+      const current = parseFloat(String(amountInput.value || "").replace(",", "."));
+      amountChips.forEach((chip) => {
+        chip.classList.toggle("is-active", Number(chip.dataset.amount) === current);
+      });
+    };
+    amountChips.forEach((chip) => {
+      chip.addEventListener("click", () => {
+        amountInput.value = chip.dataset.amount;
+        syncChips();
+        amountInput.focus();
+      });
+    });
+    amountInput.addEventListener("input", syncChips);
+    syncChips();
+  }
+
+  const activitySelect = document.getElementById("id_activity");
+  const donationFormCard = document.getElementById("formulaire-don");
+  document.querySelectorAll("[data-select-activity]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (activitySelect) {
+        activitySelect.value = btn.dataset.selectActivity;
+      }
+      if (donationFormCard) {
+        donationFormCard.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    });
+  });
+
+  document.querySelectorAll("[data-copy-target]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const el = document.getElementById(btn.dataset.copyTarget);
+      if (!el || !navigator.clipboard) return;
+      try {
+        await navigator.clipboard.writeText(el.textContent.trim());
+        const original = btn.textContent;
+        btn.textContent = "Copié ✓";
+        setTimeout(() => {
+          btn.textContent = original;
+        }, 2000);
+      } catch (_) {}
+    });
+  });
+
+  const isStandalone =
+    window.matchMedia("(display-mode: standalone)").matches ||
+    window.navigator.standalone === true;
+  const installBar = document.getElementById("pwa-install-bar");
+  const installDialog = document.getElementById("pwa-install-dialog");
+  const installButtons = document.querySelectorAll("[data-pwa-install]");
+  const dismissButtons = document.querySelectorAll("[data-pwa-dismiss]");
+  const closeDialogBtn = document.querySelector("[data-pwa-dialog-close]");
+
+  if (!isStandalone && installButtons.length) {
+    const isIos =
+      /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    const isAndroid = /Android/i.test(navigator.userAgent);
+    let deferredPrompt = null;
+    const isDismissed = () => {
+      try {
+        return localStorage.getItem("demeya_pwa_dismissed") === "1";
+      } catch (_) {
+        return false;
+      }
+    };
+    const showTriggers = (showFloatingBar) => {
+      document.querySelectorAll(".pwa-footer-btn").forEach((btn) => {
+        btn.hidden = false;
+      });
+      if (installBar && showFloatingBar && !isDismissed()) {
+        installBar.hidden = false;
+      }
+    };
+    const hideAllInstall = () => {
+      if (installBar) installBar.hidden = true;
+      installButtons.forEach((btn) => {
+        btn.hidden = true;
+      });
+    };
+
+    if (isIos) {
+      document.querySelectorAll(".pwa-ios-copy").forEach((el) => {
+        el.hidden = false;
+      });
+      document.querySelectorAll(".pwa-other-copy").forEach((el) => {
+        el.hidden = true;
+      });
+      showTriggers(true);
+    } else if (isAndroid) {
+      document.querySelectorAll(".pwa-android-copy").forEach((el) => {
+        el.hidden = false;
+      });
+      document.querySelectorAll(".pwa-other-copy").forEach((el) => {
+        el.hidden = true;
+      });
+      showTriggers(true);
+    } else {
+      showTriggers(false);
+    }
+
+    window.addEventListener("beforeinstallprompt", (event) => {
+      event.preventDefault();
+      deferredPrompt = event;
+      showTriggers(true);
+    });
+
+    window.addEventListener("appinstalled", () => {
+      deferredPrompt = null;
+      hideAllInstall();
+    });
+
+    installButtons.forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        if (deferredPrompt) {
+          deferredPrompt.prompt();
+          try {
+            const choice = await deferredPrompt.userChoice;
+            if (choice && choice.outcome === "accepted") {
+              hideAllInstall();
+            }
+          } catch (_) {}
+          deferredPrompt = null;
+          return;
+        }
+        if (installDialog && typeof installDialog.showModal === "function") {
+          installDialog.showModal();
+        }
+      });
+    });
+
+    dismissButtons.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (installBar) installBar.hidden = true;
+        try {
+          localStorage.setItem("demeya_pwa_dismissed", "1");
+        } catch (_) {}
+      });
+    });
+
+    if (closeDialogBtn && installDialog) {
+      closeDialogBtn.addEventListener("click", () => installDialog.close());
+    }
+    if (installDialog) {
+      installDialog.addEventListener("click", (event) => {
+        if (event.target === installDialog) installDialog.close();
+      });
+    }
+  }
+});

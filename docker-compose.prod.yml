@@ -1,0 +1,54 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: demeya-db
+    env_file: .env.production
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-demeya}
+      POSTGRES_USER: ${POSTGRES_USER:-demeya}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Configurez POSTGRES_PASSWORD dans .env.production}
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks:
+      - demeya_internal
+    restart: unless-stopped
+
+  web:
+    build: .
+    container_name: demeya-web
+    env_file: .env.production
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_PORT: 5432
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - media_data:/app/media
+    networks:
+      - demeya_internal
+      - proxy
+    restart: unless-stopped
+    labels:
+      - 'traefik.enable=true'
+      - 'traefik.docker.network=proxy'
+      - 'traefik.http.routers.demeya.rule=Host(`associationdemeya.com`) || Host(`www.associationdemeya.com`)'
+      - 'traefik.http.routers.demeya.entrypoints=websecure'
+      - 'traefik.http.routers.demeya.tls=true'
+      - 'traefik.http.routers.demeya.tls.certresolver=letsencrypt'
+      - 'traefik.http.services.demeya.loadbalancer.server.port=8000'
+
+networks:
+  demeya_internal:
+    driver: bridge
+  proxy:
+    external: true
+
+volumes:
+  db_data:
+  media_data:

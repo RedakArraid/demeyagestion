@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Merci pour votre don | DÈMÈYA{% endblock %}
+{% block content %}
+<section class="shell section narrow">
+  <div class="card">
+    <span class="eyebrow">MERCI POUR VOTRE SOUTIEN</span>
+    <h1>Votre don a bien été enregistré</h1>
+    <p class="lead">Toute l'équipe de DÈMÈYA vous remercie chaleureusement pour votre geste solidaire.</p>
+
+    {% if summary %}
+    <div class="spaced">
+      <p><strong>Montant :</strong> {{ summary.amount }} €</p>
+      <p><strong>Affectation :</strong> {{ summary.activity }}</p>
+      <p><strong>Situation :</strong> {{ summary.status_label }}</p>
+      <p><strong>Moyen choisi :</strong> {{ summary.method_label }}</p>
+    </div>
+    {% endif %}
+
+    {% if summary and summary.status_kind == "pledge" %}
+    <p class="muted">Votre promesse est en attente de règlement. Dès réception des fonds, le trésorier validera l'opération dans la comptabilité de l'association.</p>
+    {% else %}
+    <p class="muted">Votre déclaration est transmise au trésorier. Elle apparaîtra dans les dons confirmés dès vérification des fonds reçus.</p>
+    {% endif %}
+
+    {% if association.iban %}
+    <p class="muted">Rappel IBAN ({{ association.bank_holder }}) : <code>{{ association.iban }}</code>{% if association.bic %} · BIC : <code>{{ association.bic }}</code>{% endif %}</p>
+    {% endif %}
+
+    <div class="actions spaced">
+      {% if association.donation_url and summary and summary.status_kind == "pledge" %}
+      <a class="button red" href="{{ association.donation_url }}" target="_blank" rel="noopener noreferrer">Régler en ligne</a>
+      {% endif %}
+      {% if association.donation_whatsapp_url %}
+      <a class="button whatsapp" href="{{ association.donation_whatsapp_url }}" target="_blank" rel="noopener noreferrer">Échanger sur WhatsApp</a>
+      {% endif %}
+      <a class="button outline" href="{% url 'donate' %}">Faire un autre don</a>
+      <a class="button outline" href="{% url 'home' %}">Retour à l'accueil</a>
+    </div>
+  </div>
+</section>
+{% endblock %}

@@ -1,0 +1,139 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block title %}Faire un don — {{ association.name }}{% endblock %}
+
+{% block content %}
+<section class="about-hero">
+  <div class="shell about-hero-grid">
+    <div>
+      <span class="eyebrow">SOUTENIR DÈMÈYA · SOLIDARITÉ EN ACTION</span>
+      <h1>Faire un don</h1>
+      <p class="lead">
+        Votre générosité permet à DÈMÈYA de financer des actions solidaires concrètes, d'accompagner les familles dans le besoin et de faire vivre l'entraide en Île-de-France.
+      </p>
+      <div class="about-facts">
+        <span class="badge">Actions solidaires concrètes</span>
+        <span class="badge">Dons libres ou ciblés</span>
+        <span class="badge">Suivi transparent</span>
+      </div>
+    </div>
+    <div class="about-visual">
+      <img src="{% static 'illustrations/entraide.webp' %}" alt="Solidarité et soutien aux actions de DÈMÈYA" loading="eager" />
+    </div>
+  </div>
+</section>
+
+{% if campaigns %}
+<section class="shell section" id="campagnes">
+  <span class="eyebrow">COLLECTES EN COURS</span>
+  <h2>Soutenir une action spécifique</h2>
+  <p class="lead">Vous pouvez affecter votre don à l'une des campagnes ci-dessous ou soutenir l'ensemble des actions de l'association.</p>
+  <div class="grid two spaced">
+    {% for a in campaigns %}
+    <article class="card">
+      <span class="tag">{{ a.get_category_display }}</span>
+      <h3>{{ a.title }}</h3>
+      <p class="muted">{{ a.date|date:"d/m/Y" }}{% if a.location %} · {{ a.location }}{% endif %}</p>
+      {% if a.fundraising_text %}<p>{{ a.fundraising_text }}</p>{% endif %}
+      {% if a.fundraising_goal %}
+      <div class="donate-progress" role="progressbar" aria-valuenow="{{ a.fundraising_percent }}" aria-valuemin="0" aria-valuemax="100">
+        <div class="donate-progress-bar" style="width: {{ a.fundraising_percent }}%"></div>
+      </div>
+      <p><strong>{{ a.raised|floatformat:2 }} €</strong> confirmés sur un objectif de <strong>{{ a.fundraising_goal|floatformat:2 }} €</strong> ({{ a.fundraising_percent }} %)</p>
+      {% endif %}
+      <div class="actions">
+        <button type="button" class="button red" data-select-activity="{{ a.pk }}">Soutenir cette action</button>
+        <a class="button outline" href="{% url 'activity' a.pk %}">Voir l'activité</a>
+        {% if a.donation_url %}<a class="button outline" href="{{ a.donation_url }}" target="_blank" rel="noopener noreferrer">Lien de collecte externe</a>{% endif %}
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+<section class="soft" id="moyens-don">
+  <div class="shell section">
+    <span class="eyebrow">COMMENT CONTRIBUER</span>
+    <h2>Plusieurs moyens simples de donner</h2>
+    <div class="grid two spaced">
+      {% if association.donation_url %}
+      <article class="card">
+        <h3>Paiement en ligne</h3>
+        <p>Effectuez votre don directement en ligne via la plateforme de collecte sécurisée partenaire de l'association.</p>
+        <div class="actions">
+          <a class="button red" href="{{ association.donation_url }}" target="_blank" rel="noopener noreferrer">Faire un don en ligne</a>
+        </div>
+        <p class="muted spaced">Après votre règlement en ligne, vous pouvez le déclarer ci-dessous afin de faciliter le rapprochement par le trésorier.</p>
+      </article>
+      {% endif %}
+
+      <article class="card">
+        <h3>Virement bancaire</h3>
+        {% if association.iban %}
+        <p>Titulaire : <strong>{{ association.bank_holder }}</strong></p>
+        <div class="iban-box">
+          <code id="assoc-iban" class="iban-code">{{ association.iban }}</code>
+          <button type="button" class="button small outline" data-copy-target="assoc-iban">Copier l'IBAN</button>
+        </div>
+        {% if association.bic %}<p class="muted">BIC : <code>{{ association.bic }}</code></p>{% endif %}
+        <p class="muted">Indiquez votre nom dans le libellé du virement, puis déclarez-le dans le formulaire ci-dessous.</p>
+        {% else %}
+        <p>Pour obtenir le RIB/IBAN officiel de l'association DÈMÈYA, contactez-nous directement sur WhatsApp ou enregistrez votre promesse de don ci-dessous.</p>
+        {% if association.donation_whatsapp_url %}
+        <div class="actions">
+          <a class="button whatsapp" href="{{ association.donation_whatsapp_url }}" target="_blank" rel="noopener noreferrer">Demander le RIB sur WhatsApp</a>
+        </div>
+        {% endif %}
+        {% endif %}
+      </article>
+
+      {% if association.donation_whatsapp_url %}
+      <article class="card">
+        <h3>Échanger sur WhatsApp</h3>
+        <p>Une question sur nos besoins actuels, un don matériel ou un règlement en espèces ou par chèque ? Écrivez directement à l'équipe.</p>
+        <div class="actions">
+          <a class="button whatsapp" href="{{ association.donation_whatsapp_url }}" target="_blank" rel="noopener noreferrer">Contacter DÈMÈYA sur WhatsApp</a>
+        </div>
+      </article>
+      {% endif %}
+
+      {% if is_member %}
+      <article class="card">
+        <h3>Vous êtes déjà membre</h3>
+        <p>En passant par votre espace adhérent, votre don déjà versé apparaît dans votre historique avec une attestation PDF dès validation.</p>
+        <div class="actions">
+          <a class="button outline" href="{% url 'member_action' 'donation' %}">Déclarer depuis mon espace membre</a>
+        </div>
+      </article>
+      {% endif %}
+    </div>
+  </div>
+</section>
+
+<section class="shell section narrow" id="formulaire-don">
+  <span class="eyebrow">DÉCLARER UN DON OU UNE PROMESSE</span>
+  <h2>Enregistrer votre contribution</h2>
+  <p class="lead">
+    Choisissez un montant ou saisissez le montant libre de votre choix, indiquez si le règlement a déjà été envoyé ou s'il s'agit d'une promesse, puis validez.
+  </p>
+  <p><a href="{% url 'privacy' %}">Lire les informations relatives aux données</a>.</p>
+
+  <div class="card form">
+    <div class="amount-chips" role="group" aria-label="Montants suggérés">
+      {% for amt in preset_amounts %}
+      <button type="button" class="amount-chip" data-amount="{{ amt }}">{{ amt }} €</button>
+      {% endfor %}
+    </div>
+    <form method="post" enctype="multipart/form-data">
+      {% csrf_token %}
+      {{ form.as_p }}
+      <p class="muted">Information : ce don ne donne pas lieu à la délivrance automatique d'un reçu fiscal ouvrant droit à une réduction d'impôt. Aucun débit bancaire n'est effectué directement sur cette page.</p>
+      <div class="actions">
+        <button class="button red" type="submit">Enregistrer mon don</button>
+      </div>
+    </form>
+  </div>
+</section>
+{% endblock %}

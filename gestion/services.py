@@ -6,8 +6,9 @@ from django.db import transaction
 from django.db.models import Sum
 from django.utils import timezone
 from .models import (Member, MemberType, Admission, Policy, StatusChange, Due, Payment,
-    Allocation, Aid, Loan, LedgerEntry, BankLine, Audit, Notification, FiscalClose, ZERO)
+    PublicDonation, Allocation, Aid, Loan, LedgerEntry, BankLine, Audit, Notification, FiscalClose, ZERO)
 from .permissions import can, FINANCE, ADMINISTRATION, PRESIDENT
+from .whatsapp import find_member_by_phone
 
 AID_LIMITS = {"marriage":Decimal("100"),"birth":Decimal("50"),"death":Decimal("200"),
               "hardship":Decimal("150"),"emergency":Decimal("100")}
@@ -149,6 +150,43 @@ def refuse_payment(pk, actor):
     p.save(update_fields=["state","reviewed_by","reviewed_at"])
     audit(actor,"payment.refused",p)
     notify(p.member,f"payment-{pk}-refused","Votre déclaration de paiement n'a pas été validée. Contactez le trésorier.")
+
+@transaction.atomic
+def validate_public_donation(pk, actor):
+    require(actor, FINANCE)
+    d = PublicDonation.objects.select_for_update().get(pk=pk)
+    if d.state != "pending" or d.entry_id is not None:
+        raise ValidationError("Ce don a déjà été traité.")
+    today = timezone.localdate()
+    open_year(today)
+    entry = LedgerEntry.objects.create(
+        date=today,
+        direction="in",
+        category="donation",
+        amount=d.amount,
+        label=f"Don public – {d.first_name} {d.last_name}",
+        activity=d.activity,
+        recorded_by=actor,
+    )
+    d.state = "validated"
+    d.reviewed_by = actor
+    d.reviewed_at = timezone.now()
+    d.entry = entry
+    d.save(update_fields=["state", "reviewed_by", "reviewed_at", "entry"])
+    audit(actor, "public_donation.validated", d, entry=entry.pk)
+    return entry
+
+@transaction.atomic
+def refuse_public_donation(pk, actor):
+    require(actor, FINANCE)
+    d = PublicDonation.objects.select_for_update().get(pk=pk)
+    if d.state != "pending":
+        raise ValidationError("Ce don a déjà été traité.")
+    d.state = "refused"
+    d.reviewed_by = actor
+    d.reviewed_at = timezone.now()
+    d.save(update_fields=["state", "reviewed_by", "reviewed_at"])
+    audit(actor, "public_donation.refused", d)
 
 @transaction.atomic
 def reconcile(line_id, entry_id, actor):
@@ -308,7 +346,7 @@ def approve_status(pk,actor):
 
 @transaction.atomic
 def approve_admission(pk, actor):
-    require(actor,ADMINISTRATION)
+    require(actor, ADMINISTRATION)
     from django.contrib.auth import get_user_model
     from django.utils.crypto import get_random_string
     a = Admission.objects.select_for_update().get(pk=pk)
@@ -316,16 +354,47 @@ def approve_admission(pk, actor):
         raise ValidationError("Consentement et référence d'admission nécessaires.")
     User = get_user_model()
     if User.objects.filter(email__iexact=a.email).exists():
-        raise ValidationError("Adresse déjà utilisée : rapprochez le compte existant manuellement.")
-    u=User.objects.create_user(username="dem-"+get_random_string(20).lower(),email=a.email,
-        password=get_random_string(64),first_name=a.first_name,last_name=a.last_name)
-    m=Member.objects.create(user=u,first_name=a.first_name,last_name=a.last_name,
-        kind=a.kind,initial_kind=a.kind,phone=a.phone)
-    a.member=m
-    a.decision="approved"
-    a.save(update_fields=["member","decision"])
-    audit(actor,"admission.approved",a,reference=a.decision_reference)
+        raise ValidationError("Adresse e-mail déjà utilisée : rapprochez le compte existant manuellement.")
+    if a.phone and find_member_by_phone(a.phone):
+        raise ValidationError("Un adhérent actif utilise déjà ce numéro de téléphone.")
+    u = User(
+        username="dem-" + get_random_string(20).lower(),
+        email=a.email,
+        first_name=a.first_name,
+        last_name=a.last_name,
+        is_active=True,
+    )
+    u.set_unusable_password()
+    u.save()
+    m = Member.objects.create(
+        user=u,
+        first_name=a.first_name,
+        last_name=a.last_name,
+        kind=a.kind,
+        initial_kind=a.kind,
+        phone=a.phone,
+        active=True,
+    )
+    a.member = m
+    a.decision = "approved"
+    a.save(update_fields=["member", "decision"])
+    try:
+        generate_dues(m, m.joined.year)
+    except ValidationError:
+        pass
+    audit(actor, "admission.approved", a, reference=a.decision_reference)
     return m
+
+@transaction.atomic
+def refuse_admission(pk, actor):
+    require(actor, ADMINISTRATION)
+    a = Admission.objects.select_for_update().get(pk=pk)
+    if a.decision != "pending" or not a.decision_reference.strip():
+        raise ValidationError("Référence de décision et candidature en attente nécessaires.")
+    a.decision = "refused"
+    a.save(update_fields=["decision"])
+    audit(actor, "admission.refused", a, reference=a.decision_reference)
+    return a
 
 @transaction.atomic
 def reverse_entry(pk, actor, reason):

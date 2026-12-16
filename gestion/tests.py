@@ -8,8 +8,9 @@ from django.urls import reverse
 from django.utils import timezone
 from django.core.files.uploadedfile import SimpleUploadedFile
 from .models import *
-from .services import (generate_dues,validate_payment,reconcile,approve_aid,aid_eligibility,
-    reverse_entry,approve_status,balance,repay_loan,approve_loan,disburse_loan,approve_admission,disburse_aid)
+from .services import (generate_dues,validate_payment,validate_public_donation,refuse_public_donation,
+    reconcile,approve_aid,aid_eligibility,reverse_entry,approve_status,balance,repay_loan,approve_loan,
+    disburse_loan,approve_admission,disburse_aid)
 from .permissions import roles
 
 D=Decimal
@@ -321,3 +322,516 @@ class GestionTests(TestCase):
             self.assertTrue(b"".join(response.streaming_content).startswith(b"%PDF-"))
             validate_payment(p.pk,self.admin)
             self.assertEqual(balance(),D("20"))
+
+    def test_member_card_photo_upload_preview_and_pdf(self):
+        from tempfile import TemporaryDirectory
+        from django.test import override_settings
+        from PIL import Image
+        with TemporaryDirectory() as directory, override_settings(MEDIA_ROOT=directory):
+            self.client.force_login(self.u)
+            self.assertEqual(self.client.get(reverse("member_portrait")).status_code,404)
+            card_resp=self.client.get(reverse("member_card"))
+            self.assertEqual(card_resp.status_code,200)
+            self.assertContains(card_resp,"PHOTO")
+            self.assertContains(card_resp,"MEMBRE")
+            self.assertEqual(self.m.code,f"{self.year}AE001")
+            self.m.matricule="2026TEST01"
+            self.m.save(update_fields=["matricule"])
+            self.assertEqual(self.m.code,"2026TEST01")
+            self.assertContains(self.client.get(reverse("member_card")),"2026TEST01")
+            Mandate.objects.create(member=self.m,role="vice_president",start=date(self.year,1,1),end=date(self.year,12,31),reference="Mandat test")
+            self.assertContains(self.client.get(reverse("member_card")),"VICE-PRÉSIDENT")
+            buf=BytesIO()
+            Image.new("RGB",(120,120),(16,43,82)).save(buf,format="PNG")
+            photo=SimpleUploadedFile("portrait.png",buf.getvalue(),content_type="image/png")
+            post_resp=self.client.post(reverse("member_card"),{"photo":photo})
+            self.assertRedirects(post_resp,reverse("member_card"))
+            self.m.refresh_from_db()
+            self.assertTrue(bool(self.m.photo))
+            portrait_resp=self.client.get(reverse("member_portrait"))
+            self.assertEqual(portrait_resp.status_code,200)
+            self.assertEqual(portrait_resp["Content-Type"],"image/jpeg")
+            self.assertIn("no-store",portrait_resp["Cache-Control"])
+            b"".join(portrait_resp.streaming_content)
+            self.client.force_login(self.other)
+            self.assertEqual(self.client.get(reverse("member_portrait")).status_code,404)
+            self.client.force_login(self.u)
+            pdf_resp=self.client.get(reverse("card_pdf"))
+            self.assertEqual(pdf_resp.status_code,200)
+            self.assertTrue(b"".join(pdf_resp.streaming_content).startswith(b"%PDF-"))
+            del_resp=self.client.post(reverse("member_card"),{"remove_photo":"1"})
+            self.assertRedirects(del_resp,reverse("member_card"))
+            self.m.refresh_from_db()
+            self.assertFalse(bool(self.m.photo))
+            self.assertEqual(self.client.get(reverse("member_portrait")).status_code,404)
+
+    def test_about_page_and_navigation(self):
+        from django.templatetags.static import static
+        home_resp=self.client.get(reverse("home"))
+        self.assertEqual(home_resp.status_code,200)
+        self.assertContains(home_resp,reverse("about"))
+        self.assertNotContains(home_resp,reverse("public_documents"))
+        about_resp=self.client.get(reverse("about"))
+        self.assertEqual(about_resp.status_code,200)
+        for text in ("Qui sommes-nous","Membre actif","Membre bénévole",static("illustrations/entraide.webp"),static("illustrations/membres.webp")):
+            self.assertContains(about_resp,text)
+        for hidden in ("70 %","Le Bureau"):
+            self.assertNotContains(about_resp,hidden)
+
+    def test_phone_normalization_and_openwa_payload(self):
+        import json
+        import os
+        from unittest.mock import patch, MagicMock
+        from .whatsapp import normalize_phone, send_whatsapp_text
+        self.assertEqual(normalize_phone("06 52 68 98 95"),"33652689895")
+        self.assertEqual(normalize_phone("+33 6 52 68 98 95"),"33652689895")
+        self.assertEqual(normalize_phone("0033652689895"),"33652689895")
+        self.assertEqual(normalize_phone("123"),"")
+
+        resp=MagicMock(status=200)
+        resp.__enter__.return_value=resp
+        with patch.dict(os.environ,{"OPENWA_URL":"http://openwa.local:8080","OPENWA_API_KEY":"secret-k","OPENWA_API_FORMAT":"openwa"}), patch("urllib.request.urlopen",return_value=resp) as mock_open:
+            self.assertTrue(send_whatsapp_text("06 00 00 00 01","Code 123456"))
+            req=mock_open.call_args[0][0]
+            self.assertEqual(req.full_url,"http://openwa.local:8080/sendText")
+            self.assertEqual(json.loads(req.data.decode()),{"args":{"to":"33600000001@c.us","content":"Code 123456"}})
+            self.assertEqual(req.headers.get("Api_key"),"secret-k")
+
+        with patch.dict(os.environ,{"OPENWA_URL":"http://openwa.local:2785/api/sessions/default/messages/send-text","OPENWA_API_KEY":"secret-k","OPENWA_API_FORMAT":"session_api"}), patch("urllib.request.urlopen",return_value=resp) as mock_open:
+            self.assertTrue(send_whatsapp_text("+33 6 00 00 00 01","Code 654321"))
+            req=mock_open.call_args[0][0]
+            self.assertEqual(req.full_url,"http://openwa.local:2785/api/sessions/default/messages/send-text")
+            self.assertEqual(json.loads(req.data.decode()),{"chatId":"33600000001@c.us","text":"Code 654321"})
+
+        with patch.dict(os.environ,{"OPENWA_URL":"http://openwa.local:2785","OPENWA_SESSION_ID":"test-session-123","OPENWA_API_KEY":"secret-k"}), patch("urllib.request.urlopen",return_value=resp) as mock_open:
+            self.assertTrue(send_whatsapp_text("06 00 00 00 01","Code 777888"))
+            req=mock_open.call_args[0][0]
+            self.assertEqual(req.full_url,"http://openwa.local:2785/api/sessions/test-session-123/messages/send-text")
+            self.assertEqual(json.loads(req.data.decode()),{"chatId":"33600000001@c.us","text":"Code 777888"})
+            self.assertEqual(req.headers.get("User-agent"),"demeyagestion/1.0")
+
+    def test_whatsapp_otp_first_login_and_phone_auth(self):
+        import re
+        from unittest.mock import patch
+        self.m.phone="06 00 00 00 01"
+        self.m.save(update_fields=["phone"])
+        self.u.last_login=None
+        self.u.save(update_fields=["last_login"])
+
+        step1_get=self.client.get(reverse("login"))
+        self.assertEqual(step1_get.status_code,200)
+        self.assertNotContains(step1_get,'type="password"')
+        self.assertNotContains(step1_get,"Première connexion / OTP WhatsApp")
+
+        wa_get=self.client.get(reverse("whatsapp_otp_request"))
+        self.assertRedirects(wa_get,reverse("login"))
+
+        captured=[]
+        def fake_send(phone,msg):
+            captured.append((phone,msg))
+            return True
+        with patch("gestion.views.send_whatsapp_text",side_effect=fake_send):
+            req_resp=self.client.post(f"{reverse('login')}?next={reverse('member_card')}",{"username_0":"33","username_1":"06 00 00 00 01"})
+            self.assertRedirects(req_resp,reverse("whatsapp_otp_verify"))
+        self.assertEqual(len(captured),1)
+        code=re.search(r"(\d{6})",captured[0][1]).group(1)
+        otp=WhatsAppOTP.objects.get(user=self.u)
+        self.assertEqual(otp.purpose,"first_login")
+
+        bad_resp=self.client.post(reverse("whatsapp_otp_verify"),{"code":"000000" if code!="000000" else "999999","new_password1":"DemeyaSecurite2026!","new_password2":"DemeyaSecurite2026!"})
+        self.assertEqual(bad_resp.status_code,200)
+        otp.refresh_from_db()
+        self.assertEqual(otp.attempts,1)
+        self.assertIsNone(otp.used_at)
+
+        ok_resp=self.client.post(reverse("whatsapp_otp_verify"),{"code":code,"new_password1":"DemeyaSecurite2026!","new_password2":"DemeyaSecurite2026!"})
+        self.assertRedirects(ok_resp,reverse("member_card"))
+        otp.refresh_from_db()
+        self.assertIsNotNone(otp.used_at)
+
+        self.client.logout()
+        s=self.client.session
+        s["wa_otp_phone"]="33600000001"
+        s.save()
+        replay_resp=self.client.post(reverse("whatsapp_otp_verify"),{"code":code,"new_password1":"AutreMotDePasse2026!","new_password2":"AutreMotDePasse2026!"})
+        self.assertEqual(replay_resp.status_code,200)
+        self.assertContains(replay_resp,"Code invalide ou expiré")
+
+        with patch("gestion.views.send_whatsapp_text",side_effect=fake_send):
+            step1_post=self.client.post(f"{reverse('login')}?next={reverse('member_card')}",{"username_0":"33","username_1":"06 00 00 00 01"})
+            self.assertRedirects(step1_post,f"{reverse('login')}?etape=mot-de-passe")
+        self.assertEqual(len(captured),1)
+
+        step2_get=self.client.get(f"{reverse('login')}?etape=mot-de-passe")
+        self.assertEqual(step2_get.status_code,200)
+        self.assertContains(step2_get,'type="password"')
+        self.assertContains(step2_get,"Recevoir un code sur WhatsApp")
+
+        wrong_pw=self.client.post(reverse("login"),{"step":"password","password":"MauvaisMotDePasse!"})
+        self.assertEqual(wrong_pw.status_code,200)
+        self.assertContains(wrong_pw,"Numéro de téléphone ou mot de passe incorrect.")
+
+        login_resp=self.client.post(reverse("login"),{"step":"password","password":"DemeyaSecurite2026!"})
+        self.assertRedirects(login_resp,reverse("member_card"))
+
+        self.client.logout()
+        self.client.post(reverse("login"),{"username_0":"33","username_1":"06 00 00 00 01"})
+        WhatsAppOTP.objects.filter(user=self.u).update(created=timezone.now()-timedelta(minutes=2))
+        with patch("gestion.views.send_whatsapp_text",side_effect=fake_send):
+            forgot_resp=self.client.post(reverse("whatsapp_otp_request"),{"from_login":"1"})
+            self.assertRedirects(forgot_resp,reverse("whatsapp_otp_verify"))
+        self.assertEqual(len(captured),2)
+        latest_otp=WhatsAppOTP.objects.filter(user=self.u,used_at__isnull=True).order_by("-created").first()
+        self.assertEqual(latest_otp.purpose,"password_reset")
+
+    def test_whatsapp_contact_links_and_rate_limit(self):
+        from unittest.mock import patch
+        for route in ("home","about","login"):
+            resp=self.client.get(reverse(route))
+            self.assertEqual(resp.status_code,200)
+            self.assertContains(resp,"https://wa.me/33652689895")
+        self.m.phone="06 00 00 00 02"
+        self.m.save(update_fields=["phone"])
+        with patch("gestion.views.send_whatsapp_text",return_value=True) as mock_send:
+            self.assertRedirects(self.client.post(reverse("whatsapp_otp_request"),{"phone":"0600000002"}),reverse("whatsapp_otp_verify"))
+            self.assertRedirects(self.client.post(reverse("whatsapp_otp_request"),{"resend":"1"}),reverse("whatsapp_otp_verify"))
+            self.assertEqual(mock_send.call_count,1)
+
+        with patch("gestion.views.send_whatsapp_text",return_value=True) as mock_send:
+            unk=self.client.post(reverse("login"),{"username_0":"33","username_1":"06 99 99 99 99"})
+            self.assertRedirects(unk,f"{reverse('login')}?etape=mot-de-passe")
+            self.assertEqual(mock_send.call_count,0)
+
+    def test_country_code_selector_and_phone_login_everywhere(self):
+        from .whatsapp import combine_phone, split_phone
+        self.assertEqual(combine_phone("33","06 52 68 98 95"),"33652689895")
+        self.assertEqual(combine_phone("225","07 01 02 03 04"),"2250701020304")
+        self.assertEqual(combine_phone("221","77 123 45 67"),"221771234567")
+        self.assertEqual(combine_phone("33","+2250701020304"),"2250701020304")
+        self.assertEqual(split_phone("0605914953"),("33","0605914953"))
+        self.assertEqual(split_phone("+33652689895"),("33","0652689895"))
+        self.assertEqual(split_phone("+2250701020304"),("225","0701020304"))
+        self.assertEqual(split_phone("+221771234567"),("221","771234567"))
+
+        for path in (reverse("login"),reverse("admission")):
+            resp=self.client.get(path)
+            self.assertEqual(resp.status_code,200)
+            self.assertContains(resp,'class="phone-cc"')
+            self.assertContains(resp,'<option value="33" selected>France (+33)</option>')
+
+        adm_resp=self.client.post(reverse("admission"),{
+            "first_name":"Awa","last_name":"Essai","email":"awa.essai@example.invalid",
+            "phone_0":"225","phone_1":"07 01 02 03 04","kind":"volunteer","consent":"on",
+        })
+        self.assertRedirects(adm_resp,reverse("admission_done"))
+        self.assertEqual(Admission.objects.get(email="awa.essai@example.invalid").phone,"+2250701020304")
+
+        adm_empty=self.client.post(reverse("admission"),{
+            "first_name":"Sam","last_name":"Essai","email":"sam.essai@example.invalid",
+            "phone_0":"33","phone_1":"","kind":"volunteer","consent":"on",
+        })
+        self.assertRedirects(adm_empty,reverse("admission_done"))
+        self.assertEqual(Admission.objects.get(email="sam.essai@example.invalid").phone,"")
+
+        self.m.phone="+2250701020304"
+        self.m.save(update_fields=["phone"])
+        self.u.set_password("DemeyaPass2026!")
+        self.u.last_login=timezone.now()
+        self.u.save(update_fields=["password","last_login"])
+
+        self.client.force_login(self.u)
+        prof_resp=self.client.get(reverse("member_action",args=["profile"]))
+        self.assertEqual(prof_resp.status_code,200)
+        self.assertContains(prof_resp,'class="phone-cc"')
+        self.assertContains(prof_resp,'<option value="225" selected>')
+
+        self.client.logout()
+        self.assertRedirects(self.client.post(reverse("login"),{"username_0":"225","username_1":"07 01 02 03 04"}),f"{reverse('login')}?etape=mot-de-passe")
+        login_phone=self.client.post(reverse("login"),{"step":"password","password":"DemeyaPass2026!"})
+        self.assertRedirects(login_phone,reverse("dashboard"))
+
+        self.client.logout()
+        self.assertRedirects(self.client.post(reverse("login"),{"username_0":"33","username_1":"root-test"}),f"{reverse('login')}?etape=mot-de-passe")
+        login_admin=self.client.post(reverse("login"),{"step":"password","password":"test-secret-not-for-prod"})
+        self.assertRedirects(login_admin,reverse("dashboard"))
+
+    def test_public_donation_page_and_treasurer_validation(self):
+        import os
+        from unittest.mock import patch
+        act=Activity.objects.create(
+            title="Paniers solidaires",description="Collecte solidaire",category="solidarity",
+            date=self.today,published=True,fundraising_goal=D("500.00"),fundraising_text="Aidez-nous à financer 20 paniers.",
+        )
+        get_resp=self.client.get(reverse("donate"))
+        self.assertEqual(get_resp.status_code,200)
+        self.assertContains(get_resp,"Faire un don")
+        self.assertContains(get_resp,'class="phone-cc"')
+        self.assertContains(get_resp,'data-amount="20"')
+        self.assertContains(get_resp,"https://wa.me/33652689895")
+        self.assertContains(get_resp,"Paniers solidaires")
+
+        # Email or phone required
+        missing_contact=self.client.post(reverse("donate"),{
+            "amount":"25.00","status_kind":"pledge","method":"transfer",
+            "first_name":"Ines","last_name":"Essai","phone_0":"33","phone_1":"","email":"","consent":"on",
+        })
+        self.assertEqual(missing_contact.status_code,200)
+        self.assertEqual(PublicDonation.objects.count(),0)
+
+        # Valid public donation creates pending record without incrementing raised until validated
+        ok_resp=self.client.post(reverse("donate"),{
+            "amount":"50.00","activity":act.pk,"status_kind":"sent","method":"transfer",
+            "first_name":"Youssef","last_name":"Essai","phone_0":"33","phone_1":"06 11 22 33 44",
+            "email":"youssef.essai@example.invalid","reference":"VIR-DON-2026","consent":"on",
+        })
+        self.assertRedirects(ok_resp,reverse("donate_done"))
+        don=PublicDonation.objects.get(reference="VIR-DON-2026")
+        self.assertEqual(don.state,"pending")
+        self.assertEqual(don.phone,"+33611223344")
+        act.refresh_from_db()
+        self.assertEqual(act.raised,D("0.00"))
+
+        with self.assertRaises(PermissionDenied):
+            validate_public_donation(don.pk,self.u)
+
+        entry=validate_public_donation(don.pk,self.admin)
+        don.refresh_from_db()
+        act.refresh_from_db()
+        self.assertEqual(don.state,"validated")
+        self.assertEqual(don.entry_id,entry.pk)
+        self.assertEqual(entry.category,"donation")
+        self.assertEqual(entry.direction,"in")
+        self.assertEqual(act.raised,D("50.00"))
+        self.assertEqual(act.fundraising_percent,10)
+
+        # Refusing another pending donation leaves ledger untouched
+        pledge=PublicDonation.objects.create(
+            first_name="Nadia",last_name="Essai",email="nadia.essai@example.invalid",
+            amount=D("30.00"),status_kind="pledge",method="transfer",consent=True,
+        )
+        refuse_public_donation(pledge.pk,self.admin)
+        pledge.refresh_from_db()
+        self.assertEqual(pledge.state,"refused")
+        self.assertIsNone(pledge.entry_id)
+
+        # Safe HTTPS donation URL and IBAN rendering
+        with patch.dict(os.environ,{
+            "ASSOCIATION_IBAN":"FR7600000000000000000000000",
+            "ASSOCIATION_DONATION_URL":"https://www.helloasso.com/associations/demeya/formulaires/1",
+        }):
+            env_resp=self.client.get(reverse("donate"))
+            self.assertContains(env_resp,"FR7600000000000000000000000")
+            self.assertContains(env_resp,"https://www.helloasso.com/associations/demeya/formulaires/1")
+        for bad_url in ("javascript:alert(1)","http://example.invalid/don"):
+            with patch.dict(os.environ,{"ASSOCIATION_DONATION_URL":bad_url}):
+                bad_url_resp=self.client.get(reverse("donate"))
+                self.assertNotContains(bad_url_resp,bad_url)
+
+    def test_president_can_add_member_directly_for_whatsapp_otp(self):
+        from unittest.mock import patch
+        self.u.is_staff=True
+        self.u.save(update_fields=["is_staff"])
+        Mandate.objects.create(member=self.m,role="president",start=date(self.year,1,1),end=date(self.year,12,31),reference="AG")
+
+        self.client.force_login(self.u)
+        dash=self.client.get(reverse("dashboard"))
+        self.assertContains(dash,reverse("admin:gestion_member_add"))
+        self.assertContains(dash,"+ Ajouter un membre")
+
+        add_get=self.client.get(reverse("admin:gestion_member_add"))
+        self.assertEqual(add_get.status_code,200)
+        self.assertContains(add_get,'class="phone-cc"')
+        self.assertContains(add_get,'<option value="33" selected>France (+33)</option>')
+        self.assertNotContains(add_get,'name="user"')
+
+        add_post=self.client.post(reverse("admin:gestion_member_add"),{
+            "first_name":"Mariam","last_name":"Essai","phone_0":"33","phone_1":"06 44 55 66 77",
+            "email":"mariam.essai@example.invalid","kind":"active","joined":str(self.today),
+            "generate_current_dues":"on",
+        })
+        self.assertRedirects(add_post,reverse("admin:gestion_member_changelist"))
+        new_member=Member.objects.get(last_name="Essai",first_name="Mariam")
+        self.assertEqual(new_member.phone,"+33644556677")
+        self.assertEqual(new_member.user.email,"mariam.essai@example.invalid")
+        self.assertIsNone(new_member.user.last_login)
+        self.assertFalse(new_member.user.has_usable_password())
+        self.assertTrue(new_member.dues.filter(period__year=self.year).exists())
+
+        dup_phone=self.client.post(reverse("admin:gestion_member_add"),{
+            "first_name":"Autre","last_name":"Essai","phone_0":"33","phone_1":"06 44 55 66 77",
+            "email":"autre.essai@example.invalid","kind":"volunteer","joined":str(self.today),
+        })
+        self.assertEqual(dup_phone.status_code,200)
+        dup_email=self.client.post(reverse("admin:gestion_member_add"),{
+            "first_name":"Autre","last_name":"Essai","phone_0":"33","phone_1":"06 88 99 00 11",
+            "email":"mariam.essai@example.invalid","kind":"volunteer","joined":str(self.today),
+        })
+        self.assertEqual(dup_email.status_code,200)
+
+        self.other.is_staff=True
+        self.other.save(update_fields=["is_staff"])
+        Mandate.objects.create(member=self.m2,role="treasurer",start=date(self.year,1,1),end=date(self.year,12,31),reference="AG")
+        self.client.force_login(self.other)
+        self.assertEqual(self.client.get(reverse("admin:gestion_member_add")).status_code,403)
+
+        self.client.logout()
+        with patch("gestion.views.send_whatsapp_text",return_value=True) as mock_send:
+            otp_resp=self.client.post(reverse("login"),{"username_0":"33","username_1":"06 44 55 66 77"})
+            self.assertRedirects(otp_resp,reverse("whatsapp_otp_verify"))
+            self.assertEqual(mock_send.call_count,1)
+        self.assertEqual(WhatsAppOTP.objects.get(user=new_member.user).purpose,"first_login")
+
+    def test_president_one_click_admission_approval_and_refusal(self):
+        from unittest.mock import patch
+        self.u.is_staff=True
+        self.u.save(update_fields=["is_staff"])
+        Mandate.objects.create(member=self.m,role="president",start=date(self.year,1,1),end=date(self.year,12,31),reference="AG")
+        adm=Admission.objects.create(
+            first_name="Kadi",last_name="Essai",email="kadi.essai@example.invalid",
+            phone="+33655443322",kind="active",consent=True,
+        )
+
+        self.client.logout()
+        adm_login=self.client.get(reverse("admin:login"))
+        self.assertRedirects(adm_login,f"{reverse('login')}?next={reverse('admin:index')}")
+
+        self.client.force_login(self.u)
+        chg_get=self.client.get(reverse("admin:gestion_admission_change",args=[adm.pk]))
+        self.assertEqual(chg_get.status_code,200)
+        self.assertContains(chg_get,"Admettre et créer le compte")
+        self.assertContains(chg_get,"Refuser la candidature")
+        self.assertContains(chg_get,"Validation Bureau du")
+        self.assertContains(chg_get,"Type d&#x27;adhésion")
+        self.assertContains(chg_get,"Décision")
+        self.assertContains(chg_get,"Référence de décision")
+        self.assertContains(chg_get,'class="phone-cc"')
+
+        chg_post=self.client.post(reverse("admin:gestion_admission_change",args=[adm.pk]),{
+            "phone_0":"33","phone_1":"06 55 44 33 22","decision_reference":"Bureau test",
+            "_approve_admission":"Admettre et créer le compte",
+        })
+        self.assertRedirects(chg_post,reverse("admin:gestion_admission_changelist"))
+        adm.refresh_from_db()
+        self.assertEqual(adm.decision,"approved")
+        self.assertIsNotNone(adm.member)
+        self.assertEqual(adm.member.phone,"+33655443322")
+        self.assertIsNone(adm.member.user.last_login)
+        self.assertFalse(adm.member.user.has_usable_password())
+        self.assertTrue(adm.member.dues.filter(period__year=self.year).exists())
+        self.assertEqual(self.client.get(reverse("admin:gestion_admission_change",args=[adm.pk])).status_code,200)
+
+        dup_adm=Admission.objects.create(
+            first_name="Doublon",last_name="Essai",email="doublon.essai@example.invalid",
+            phone="+33655443322",kind="volunteer",consent=True,
+        )
+        dup_post=self.client.post(reverse("admin:gestion_admission_change",args=[dup_adm.pk]),{
+            "phone_0":"33","phone_1":"06 55 44 33 22","decision_reference":"Bureau test",
+            "_approve_admission":"Admettre et créer le compte",
+        })
+        self.assertRedirects(dup_post,reverse("admin:gestion_admission_change",args=[dup_adm.pk]))
+        dup_adm.refresh_from_db()
+        self.assertEqual(dup_adm.decision,"pending")
+
+        ref_post=self.client.post(reverse("admin:gestion_admission_change",args=[dup_adm.pk]),{
+            "phone_0":"33","phone_1":"06 55 44 33 22","decision_reference":"Refus test",
+            "_refuse_admission":"Refuser la candidature",
+        })
+        self.assertRedirects(ref_post,reverse("admin:gestion_admission_changelist"))
+        dup_adm.refresh_from_db()
+        self.assertEqual(dup_adm.decision,"refused")
+        self.assertIsNone(dup_adm.member)
+
+        self.other.is_staff=True
+        self.other.save(update_fields=["is_staff"])
+        Mandate.objects.create(member=self.m2,role="treasurer",start=date(self.year,1,1),end=date(self.year,12,31),reference="AG")
+        self.client.force_login(self.other)
+        self.assertEqual(self.client.get(reverse("admin:gestion_admission_change",args=[adm.pk])).status_code,403)
+
+        self.client.logout()
+        with patch("gestion.views.send_whatsapp_text",return_value=True) as mock_send:
+            otp_resp=self.client.post(reverse("login"),{"username_0":"33","username_1":"06 55 44 33 22"})
+            self.assertRedirects(otp_resp,reverse("whatsapp_otp_verify"))
+            self.assertEqual(mock_send.call_count,1)
+
+    def test_auto_matricule_generation_rule(self):
+        self.assertEqual(self.m.matricule,f"{self.year}AE001")
+        self.assertEqual(self.m2.matricule,f"{self.year}BE002")
+
+        User=get_user_model()
+        u6=User.objects.create_user("hist-006",email="hist006@example.invalid",password="test-pw")
+        m6=Member.objects.create(
+            user=u6,first_name="Ismael",last_name="Fictive",
+            joined=date(2025,1,14),status_since=date(2025,1,14),matricule="2025IF006",
+        )
+        self.assertEqual(m6.matricule,"2025IF006")
+
+        u7=User.objects.create_user("auto-007",email="auto007@example.invalid",password="test-pw")
+        m7=Member.objects.create(
+            user=u7,first_name="Élodie",last_name="Çamara",
+            joined=date(2026,9,1),status_since=date(2026,9,1),
+        )
+        self.assertEqual(m7.matricule,"2026EC007")
+        self.assertEqual(m7.code,"2026EC007")
+
+        adm=Admission.objects.create(
+            first_name="Moussa",last_name="Koné",email="moussa.kone@example.invalid",
+            phone="+33677889900",kind="volunteer",consent=True,decision_reference="Bureau test",
+        )
+        m8=approve_admission(adm.pk,self.admin)
+        self.assertEqual(m8.matricule,f"{self.today.year}MK008")
+
+        self.client.force_login(self.admin)
+        self.client.post(reverse("admin:gestion_member_add"),{
+            "first_name":"Amina","last_name":"Diallo","phone_0":"33","phone_1":"06 99 88 77 66",
+            "email":"amina.diallo@example.invalid","kind":"active","joined":str(self.today),
+        })
+        m9=Member.objects.get(first_name="Amina",last_name="Diallo")
+        self.assertEqual(m9.matricule,f"{self.today.year}AD009")
+
+    def test_pwa_manifest_icons_and_service_worker(self):
+        import json
+        manifest_resp=self.client.get(reverse("manifest"))
+        self.assertEqual(manifest_resp.status_code,200)
+        self.assertTrue(manifest_resp["Content-Type"].startswith("application/manifest+json"))
+        data=json.loads(manifest_resp.content.decode("utf-8"))
+        self.assertEqual(data["display"],"standalone")
+        self.assertEqual(data["short_name"],"DÈMÈYA")
+        self.assertEqual(data["start_url"],"/")
+        self.assertIs(data["prefer_related_applications"],False)
+        sizes_purposes={(icon["sizes"],icon["type"],icon["purpose"]) for icon in data["icons"]}
+        self.assertIn(("192x192","image/png","any"),sizes_purposes)
+        self.assertIn(("512x512","image/png","any"),sizes_purposes)
+        self.assertIn(("512x512","image/png","maskable"),sizes_purposes)
+        shortcut_urls={s["url"] for s in data["shortcuts"]}
+        self.assertIn(reverse("dashboard"),shortcut_urls)
+        self.assertIn(reverse("donate"),shortcut_urls)
+
+        sw_resp=self.client.get(reverse("service_worker"))
+        self.assertEqual(sw_resp.status_code,200)
+        self.assertIn("javascript",sw_resp["Content-Type"])
+        self.assertEqual(sw_resp["Service-Worker-Allowed"],"/")
+
+        home_resp=self.client.get(reverse("home"))
+        self.assertContains(home_resp,'rel="manifest" href="/manifest.webmanifest"')
+        self.assertContains(home_resp,'rel="apple-touch-icon"')
+        self.assertContains(home_resp,"data-pwa-install")
+        self.assertContains(home_resp,"pwa-android-copy")
+
+    def test_authenticated_floating_sidebar_and_no_header(self):
+        anon_home=self.client.get(reverse("home"))
+        self.assertContains(anon_home,'<header class="site-header">')
+        self.assertNotContains(anon_home,'class="app-sidebar"')
+
+        self.client.force_login(self.u)
+        dash_resp=self.client.get(reverse("dashboard"))
+        self.assertEqual(dash_resp.status_code,200)
+        self.assertNotContains(dash_resp,'<header class="site-header">')
+        self.assertContains(dash_resp,'class="app-sidebar"')
+        self.assertContains(dash_resp,self.m.code)
+        self.assertContains(dash_resp,"Ma carte &amp; photo")
+        self.assertContains(dash_resp,reverse("logout"))
+
+        auth_home=self.client.get(reverse("home"))
+        self.assertEqual(auth_home.status_code,200)
+        self.assertNotContains(auth_home,'<header class="site-header">')
+        self.assertContains(auth_home,'class="app-sidebar"')
