@@ -69,6 +69,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const amountInput = document.getElementById("id_amount");
   const amountChips = document.querySelectorAll(".amount-chip[data-amount]");
+  const paymentForm = document.getElementById("payment-declare-form");
   if (amountInput && amountChips.length) {
     const syncChips = () => {
       const current = parseFloat(String(amountInput.value || "").replace(",", "."));
@@ -79,12 +80,86 @@ document.addEventListener("DOMContentLoaded", () => {
     amountChips.forEach((chip) => {
       chip.addEventListener("click", () => {
         amountInput.value = chip.dataset.amount;
+        if (chip.dataset.loanId) {
+          const loanSelect = document.getElementById("id_loan");
+          if (loanSelect) loanSelect.value = chip.dataset.loanId;
+        }
         syncChips();
         amountInput.focus();
       });
     });
     amountInput.addEventListener("input", syncChips);
     syncChips();
+  }
+
+  if (paymentForm) {
+    const duesPanel = document.getElementById("payment-dues-panel");
+    const loanPanel = document.getElementById("payment-loan-panel");
+    const purposeRadios = paymentForm.querySelectorAll('input[name="purpose"]');
+    const dueCheckboxes = paymentForm.querySelectorAll('input[name="target_dues"]');
+    let dueMap = {};
+    try {
+      const el = document.getElementById("payment-due-amounts");
+      if (el) dueMap = JSON.parse(el.textContent);
+    } catch (_) {}
+
+    const syncPaymentSide = () => {
+      const selected = paymentForm.querySelector('input[name="purpose"]:checked');
+      const isLoan = selected && selected.value === "loan";
+      if (duesPanel) duesPanel.hidden = Boolean(isLoan);
+      if (loanPanel) loanPanel.hidden = !isLoan;
+      paymentForm.querySelectorAll(".side-choice-card").forEach((card) => {
+        const input = card.querySelector('input[name="purpose"]');
+        card.classList.toggle("is-active", Boolean(input && input.checked));
+      });
+    };
+
+    purposeRadios.forEach((radio) => {
+      radio.addEventListener("change", () => {
+        syncPaymentSide();
+        if (radio.value === "loan" && amountInput) {
+          const firstLoanChip = document.querySelector("#loan-quick-amounts [data-amount]");
+          if (firstLoanChip && !amountInput.value) {
+            amountInput.value = firstLoanChip.dataset.amount;
+          }
+        }
+      });
+    });
+
+    if (dueCheckboxes.length && amountInput) {
+      dueCheckboxes.forEach((cb) => {
+        cb.addEventListener("change", () => {
+          let sum = 0;
+          dueCheckboxes.forEach((item) => {
+            if (item.checked && dueMap[item.value]) {
+              sum += parseFloat(dueMap[item.value]);
+            }
+          });
+          if (sum > 0) {
+            amountInput.value = sum.toFixed(2);
+            amountInput.dispatchEvent(new Event("input"));
+          }
+        });
+      });
+    }
+
+    syncPaymentSide();
+  }
+
+  const debtModeRadios = document.querySelectorAll('input[name="accounting_mode"]');
+  if (debtModeRadios.length) {
+    const toggleDebtFields = () => {
+      const selected = document.querySelector('input[name="accounting_mode"]:checked');
+      const attach = selected && selected.value === "attach_existing";
+      const src = document.getElementById("id_source_entry")?.closest("p");
+      const amt = document.getElementById("id_amount")?.closest("p");
+      const dt = document.getElementById("id_date")?.closest("p");
+      if (src) src.hidden = !attach;
+      if (amt) amt.hidden = Boolean(attach);
+      if (dt) dt.hidden = Boolean(attach);
+    };
+    debtModeRadios.forEach((r) => r.addEventListener("change", toggleDebtFields));
+    toggleDebtFields();
   }
 
   const activitySelect = document.getElementById("id_activity");

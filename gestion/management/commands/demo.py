@@ -1,11 +1,12 @@
 from datetime import date
+from decimal import Decimal
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand, CommandError
 from django.db.models import Q
 from django.utils import timezone
-from gestion.models import Activity, Mandate, Member, Policy
-from gestion.services import generate_dues
+from gestion.models import Activity, LedgerEntry, Loan, Mandate, Member, Payment, Policy, ZERO
+from gestion.services import generate_dues, record_member_debt, validate_payment
 
 DEMO_PASSWORD = "DemeyaTest2026!"
 
@@ -70,9 +71,11 @@ class Command(BaseCommand):
             m.first_name = first
             m.last_name = last
             m.kind = kind
+            m.status_since = date(today.year, 1, 1)
             m.active = True
             m.phone = phone
-            m.save(update_fields=["first_name", "last_name", "kind", "active", "phone"])
+            m.changes.filter(origin="auto_arrears").delete()
+            m.save(update_fields=["first_name", "last_name", "kind", "status_since", "active", "phone"])
 
             if role:
                 has_active_mandate = (
@@ -124,10 +127,49 @@ class Command(BaseCommand):
                 "phone": "+33600000099",
             },
         )
+        nouveau_m.kind = "active"
+        nouveau_m.status_since = date(today.year, 1, 1)
         nouveau_m.phone = "+33600000099"
         nouveau_m.active = True
-        nouveau_m.save(update_fields=["phone", "active"])
+        nouveau_m.changes.filter(origin="auto_arrears").delete()
+        nouveau_m.save(update_fields=["kind", "status_since", "phone", "active"])
         generate_dues(nouveau_m, today.year)
+
+        treasurer = User.objects.get(username="demo-tresorier")
+        if not LedgerEntry.objects.filter(category="grant", label="Dotation initiale démonstration").exists():
+            LedgerEntry.objects.create(
+                date=date(today.year, 1, 2),
+                direction="in",
+                category="grant",
+                amount=Decimal("1500.00"),
+                label="Dotation initiale démonstration",
+                recorded_by=treasurer,
+            )
+
+        cutoff_period = date(today.year, max(1, today.month - 1), 1)
+        for uname in ("demo-president", "demo-vice-president", "demo-tresorier", "demo-secretaire", "demo-community", "demo-nouveau"):
+            m = Member.objects.get(user__username=uname)
+            to_pay = sum((d.outstanding for d in m.dues.filter(period__lte=cutoff_period)), ZERO)
+            if to_pay > ZERO:
+                p = Payment.objects.create(member=m, purpose="dues", amount=to_pay, date=today, method="transfer", note="Règlement démo à jour")
+                validate_payment(p.pk, treasurer)
+
+        demo_member = Member.objects.get(user__username="demo-membre")
+        if today.month > 2:
+            keep_from = date(today.year, today.month - 1, 1)
+            old_due = sum((d.outstanding for d in demo_member.dues.filter(period__lt=keep_from)), ZERO)
+            if old_due > ZERO:
+                p = Payment.objects.create(member=demo_member, purpose="dues", amount=old_due, date=today, method="transfer", note="Cotisations démo antérieures")
+                validate_payment(p.pk, treasurer)
+        if not demo_member.loans.filter(state="paid").exists():
+            record_member_debt(
+                member_id=demo_member.pk,
+                amount=Decimal("200.00"),
+                day=today,
+                reason="Prêt de démonstration à rembourser",
+                decision_reference="Démo DÈMÈYA",
+                actor=treasurer,
+            )
 
         Activity.objects.get_or_create(
             title="Exemple : journée de solidarité",

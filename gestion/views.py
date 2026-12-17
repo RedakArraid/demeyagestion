@@ -27,9 +27,11 @@ import qrcode
 from PIL import Image, ImageOps
 from .models import *
 from .permissions import roles, can, member_function, FINANCE, ADMINISTRATION, PRESIDENT, SECRETARY, VICE
-from .services import (total_due,balance,reconcile,repay_loan,reverse_entry,audit,aid_eligibility)
+from .services import (total_due,balance,reconcile,repay_loan,reverse_entry,audit,aid_eligibility,
+    validate_payment,refuse_payment,validate_public_donation,refuse_public_donation,record_member_debt)
 from .forms import (AdmissionForm, PaymentForm, AidForm, LoanForm, StatusForm, ProfileForm, MemberPhotoForm,
     ReconcileForm, RepayForm, ReverseForm, DonationForm, PublicDonationForm, FamilyEventForm,
+    DirectPaymentForm, RecordDebtForm,
     LoginIdentifierForm, LoginPasswordForm, PhoneAuthenticationForm, WhatsAppOTPRequestForm, WhatsAppOTPVerifyForm)
 from .status_workflow import status_summary, submit_status_change
 from .reports import financial_pdf, activity_pdf, financial_data, make_pdf, money, budget_pdf
@@ -166,14 +168,28 @@ def dashboard(request):
         context["member_role"]=member_function(member)
         context["status_info"]=status_summary(member)
         dues=member.dues.filter(period__year=year).prefetch_related("allocations")
-        context.update(dues=dues,paid=sum((d.paid for d in dues),ZERO),outstanding=total_due(member,today),
-            payments=member.payments.all().order_by("-created")[:15],aids=member.aids.all().order_by("-date")[:10],
+        open_dues=[d for d in member.dues.prefetch_related("allocations").order_by("period","kind") if d.outstanding>ZERO]
+        active_loans=[l for l in member.loans.filter(state="paid").order_by("date","pk") if l.outstanding>ZERO]
+        context.update(dues=dues,open_dues=open_dues,active_loans=active_loans,
+            member_debt_total=sum((l.outstanding for l in active_loans),ZERO),
+            paid=sum((d.paid for d in dues),ZERO),outstanding=total_due(member,today),
+            payments=member.payments.select_related("loan","activity").prefetch_related("target_dues").all().order_by("-created")[:15],
+            aids=member.aids.all().order_by("-date")[:10],
             loans=member.loans.all().order_by("-date")[:10],changes=member.changes.all().order_by("-requested")[:10],
             notifications=member.notifications.order_by("-created")[:10],events=member.family_events.all()[:10])
     if context["finance"]:
+        pending_payment_qs=Payment.objects.filter(state="pending").select_related("member","loan","activity").prefetch_related("target_dues").order_by("created")
+        pending_donation_qs=PublicDonation.objects.filter(state="pending").select_related("activity").order_by("created")
+        members_needing_loan_setup={
+            p.member_id: not any(l.outstanding > ZERO for l in p.member.loans.filter(state="paid"))
+            for p in pending_payment_qs if p.purpose == "loan" and not p.loan_id
+        }
         context.update(cash=balance(),finance_summary=financial_data(year),
-            pending_payments=Payment.objects.filter(state="pending").count(),
-            pending_public_donations=PublicDonation.objects.filter(state="pending").count(),
+            pending_payments=pending_payment_qs.count(),
+            pending_payment_list=list(pending_payment_qs[:50]),
+            members_needing_loan_setup=members_needing_loan_setup,
+            pending_public_donations=pending_donation_qs.count(),
+            pending_donation_list=list(pending_donation_qs[:50]),
             pending_loans=Loan.objects.filter(state="pending").count(),
             pending_bank=BankLine.objects.filter(entry__isnull=True).count(),
             debt=sum((total_due(m,today) for m in Member.objects.filter(active=True)),ZERO),
@@ -188,7 +204,7 @@ def dashboard(request):
     return render(request,"dashboard.html",context)
 
 def may_declare_dues(member):
-    return member.active and (member.kind in (MemberType.ACTIVE,MemberType.VOLUNTEER) or member.dues.exists())
+    return member.active and (member.kind in (MemberType.ACTIVE,MemberType.VOLUNTEER) or member.dues.exists() or member.loans.filter(state="paid").exists())
 
 @login_required
 @never_cache
@@ -206,7 +222,16 @@ def member_action(request,kind):
     if kind=="status" and member.kind not in (MemberType.ACTIVE,MemberType.VOLUNTEER):
         raise PermissionDenied
     form_cls,title=options[kind]
-    kwargs={"member":member} if kind=="status" else {"instance":member} if kind=="profile" else {}
+    kwargs={"member":member} if kind in ("status","payment") else {"instance":member} if kind=="profile" else {}
+    initial={}
+    if kind=="payment":
+        cote=request.GET.get("cote","").strip().lower()
+        if cote in ("dette","pret"):
+            initial["purpose"]="loan"
+        elif cote in ("cotisation","dues"):
+            initial["purpose"]="dues"
+        if initial:
+            kwargs["initial"]=initial
     form=form_cls(request.POST or None,request.FILES or None,**kwargs)
     if request.method=="POST" and form.is_valid():
         if kind=="status":
@@ -223,12 +248,36 @@ def member_action(request,kind):
         if kind=="donation":
             obj.purpose="donation"
         obj.save()
+        if hasattr(form,"save_m2m"):
+            form.save_m2m()
         audit(request.user,"member."+kind,obj)
         if kind in ("payment","donation"):
             messages.success(request,"Déclaration enregistrée, en attente de vérification par le trésorier. Aucun montant n’a encore été crédité.")
         else:
             messages.success(request,"Informations enregistrées. Les demandes sont soumises à validation.")
         return redirect("dashboard")
+    if kind=="payment":
+        today=timezone.localdate()
+        open_dues=[d for d in member.dues.prefetch_related("allocations").order_by("period","kind") if d.outstanding>ZERO]
+        active_loans=[l for l in member.loans.filter(state="paid").order_by("date","pk") if l.outstanding>ZERO]
+        prior_dues_total=sum((d.outstanding for d in open_dues if d.period.year<today.year),ZERO)
+        open_dues_total=sum((d.outstanding for d in open_dues),ZERO)
+        active_loans_total=sum((l.outstanding for l in active_loans),ZERO)
+        loan_outstanding_map={str(l.pk):f"{l.outstanding:.2f}" for l in active_loans}
+        due_amounts_map={str(d.pk):f"{d.outstanding:.2f}" for d in open_dues}
+        return render(request,"payment_declare.html",{
+            "title":title,
+            "form":form,
+            "member":member,
+            "open_dues":open_dues,
+            "open_dues_total":open_dues_total,
+            "prior_dues_total":prior_dues_total,
+            "active_loans":active_loans,
+            "active_loans_total":active_loans_total,
+            "loan_outstanding_map":loan_outstanding_map,
+            "due_amounts_map":due_amounts_map,
+            "monthly_amount":status_summary(member).get("monthly") or Decimal("20.00"),
+        })
     return render(request,"form.html",{"title":title,"form":form,
         "external_payment":kind in ("payment","donation"),"payment_kind":kind,
         "intro":"Vous avez déjà réglé hors de demeyagestion ? Indiquez le montant, la date et le moyen de paiement. Le trésorier vérifiera les fonds avant de créditer votre compte. Aucun paiement ne sera débité ici." if kind in ("payment","donation") else ""})
@@ -352,6 +401,17 @@ def payment_receipt(request,pk):
         raise Http404
     rows=[["Information","Valeur"],["Adhérent",str(p.member)],["Numéro",p.member.code],["Montant",money(p.amount)],
           ["Date",str(p.date)],["Moyen",p.get_method_display()],["Référence interne",str(p.pk)]]
+    if p.purpose=="loan":
+        loan_rows=[["Dossier","Valeur"]]
+        if p.loan:
+            loan_rows.append(["Prêt / dette du",str(p.loan.date)])
+            loan_rows.append(["Montant initial",money(p.loan.approved_amount)])
+            loan_rows.append(["Reste à rembourser",money(p.loan.outstanding)])
+            loan_rows.append(["État du dossier",p.loan.get_state_display()])
+        else:
+            loan_rows.append(["Affectation","Remboursement de dette"])
+        return make_pdf("Reçu de remboursement de dette",[("Paiement confirmé",rows),("Suivi de la dette",loan_rows),
+            ("Information","Ce document confirme l'enregistrement comptable du remboursement.")],f"recu-{p.pk}.pdf")
     allocations=[["Échéance","Montant affecté"]]+[[str(a.due.period),money(a.amount)] for a in p.allocations.select_related("due")]
     return make_pdf("Attestation de don (non fiscale)" if p.purpose=="donation" else "Reçu de cotisation",[("Paiement confirmé",rows),("Affectation",allocations),
         ("Information","Ce document n'est pas un reçu fiscal ouvrant droit à une réduction d'impôt.")],f"recu-{p.pk}.pdf")
@@ -455,6 +515,116 @@ def finance_action(request,kind,pk=None):
         except ValidationError as exc:
             form.add_error(None," ; ".join(exc.messages))
     return render(request,"form.html",{"title":title,"form":form})
+
+@login_required
+@require_POST
+def review_payment_quick(request,pk):
+    if not can(request.user,FINANCE):
+        raise PermissionDenied
+    decision=request.POST.get("decision")
+    try:
+        if decision=="validate":
+            validate_payment(pk,request.user)
+            messages.success(request,"Déclaration validée et comptabilisée.")
+        elif decision=="refuse":
+            refuse_payment(pk,request.user)
+            messages.info(request,"Déclaration refusée.")
+        else:
+            messages.error(request,"Action non reconnue.")
+    except ValidationError as exc:
+        messages.error(request," ; ".join(exc.messages))
+    return redirect("dashboard")
+
+@login_required
+@require_POST
+def review_public_donation_quick(request,pk):
+    if not can(request.user,FINANCE):
+        raise PermissionDenied
+    decision=request.POST.get("decision")
+    try:
+        if decision=="validate":
+            validate_public_donation(pk,request.user)
+            messages.success(request,"Don public validé et comptabilisé.")
+        elif decision=="refuse":
+            refuse_public_donation(pk,request.user)
+            messages.info(request,"Don public refusé.")
+        else:
+            messages.error(request,"Action non reconnue.")
+    except ValidationError as exc:
+        messages.error(request," ; ".join(exc.messages))
+    return redirect("dashboard")
+
+@login_required
+@never_cache
+def record_direct_payment_view(request):
+    if not can(request.user,FINANCE):
+        raise PermissionDenied
+    initial={}
+    if request.GET.get("member","").isdigit():
+        initial["member"]=int(request.GET["member"])
+    if request.GET.get("cote") in ("dues","loan","donation"):
+        initial["purpose"]=request.GET["cote"]
+    form=DirectPaymentForm(request.POST or None,initial=initial)
+    if request.method=="POST" and form.is_valid():
+        d=form.cleaned_data
+        try:
+            with transaction.atomic():
+                payment=Payment.objects.create(
+                    member=d["member"],
+                    purpose=d["purpose"],
+                    loan=d["loan"] if d["purpose"]=="loan" else None,
+                    activity=d["activity"] if d["purpose"]=="donation" else None,
+                    amount=d["amount"],
+                    date=d["date"],
+                    method=d["method"],
+                    reference=d["reference"],
+                    note=d["note"],
+                )
+                validate_payment(payment.pk,request.user)
+            messages.success(request,f"Paiement de {d['amount']:.2f} € enregistré et validé immédiatement pour {d['member']}.")
+            return redirect("dashboard")
+        except ValidationError as exc:
+            form.add_error(None," ; ".join(exc.messages))
+    return render(request,"form.html",{
+        "title":"Enregistrer et valider un paiement reçu",
+        "form":form,
+        "intro":"Saisissez directement un règlement déjà encaissé (côté cotisation, côté dette/prêt ou don) : il est validé et inscrit au journal comptable en une seule étape.",
+    })
+
+@login_required
+@never_cache
+def record_debt_view(request):
+    if not can(request.user,FINANCE):
+        raise PermissionDenied
+    initial={}
+    if request.GET.get("member","").isdigit():
+        initial["member"]=int(request.GET["member"])
+    attach_payment_id=int(request.GET["payment"]) if request.GET.get("payment","").isdigit() else None
+    form=RecordDebtForm(request.POST or None,initial=initial)
+    if request.method=="POST" and form.is_valid():
+        d=form.cleaned_data
+        try:
+            source_id=d["source_entry"].pk if d["accounting_mode"]=="attach_existing" and d.get("source_entry") else None
+            loan=record_member_debt(
+                member_id=d["member"].pk,
+                amount=d.get("amount"),
+                day=d.get("date"),
+                reason=d["reason"],
+                decision_reference=d["decision_reference"],
+                actor=request.user,
+                source_entry_id=source_id,
+                attach_payment_id=attach_payment_id,
+            )
+            messages.success(request,f"Dette / prêt de {loan.approved_amount:.2f} € ouvert(e) pour {loan.member}.")
+            return redirect("dashboard")
+        except ValidationError as exc:
+            form.add_error(None," ; ".join(exc.messages))
+    return render(request,"form.html",{
+        "title":"Enregistrer une dette / un prêt adhérent",
+        "form":form,
+        "debt_form":True,
+        "intro":"Ouvrez un dossier de dette ou prêt pour un adhérent (nouveau décaissement ou reclassement d'une écriture « Autre sortie » existante sans changer le solde de trésorerie).",
+    })
 
 @login_required
 @require_POST

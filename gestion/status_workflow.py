@@ -6,7 +6,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 from .models import (Member, MemberType, Mandate, StatusChange, StatusVote, ContributionReminder,
-                     Due, Policy, Aid, ZERO)
+                     Due, Policy, Aid, FiscalClose, ZERO)
 from .permissions import BOARD, PRESIDENT, ADMINISTRATION, FINANCE, can
 from .services import (add_months, audit, notify, require, open_year, member_kind_at,
                        generate_dues, total_due, unpaid_at, aid_wait, aid_eligibility)
@@ -305,3 +305,126 @@ def decide_status(pk,actor,approve,reference=None,note=""):
         audit(actor,"status.refused",change,round=change.vote_round,reference=reference)
         notify(member,f"status-{pk}-refused","Votre demande de changement de statut a été clôturée sans changement.")
     return change
+
+
+def arrears_watch(member, today=None):
+    """Calcule les mois impayés d'un membre actif et la date de bascule automatique (le 15 du 4e mois impayé)."""
+    today = today or timezone.localdate()
+    if not member.active or member.kind != ACTIVE:
+        return {"unpaid_months": [], "count": 0, "fourth_due": None, "switch_date": None, "due_now": False}
+    start_period = max(member.joined, member.status_since).replace(day=1)
+    dues = list(
+        member.dues.filter(kind="monthly", period__gte=start_period, period__lte=today.replace(day=1))
+        .prefetch_related("allocations")
+        .order_by("period", "pk")
+    )
+    unpaid = [d for d in dues if d.outstanding > ZERO]
+    fourth_due = unpaid[3] if len(unpaid) >= 4 else None
+    if fourth_due is not None:
+        switch_date = date(fourth_due.period.year, fourth_due.period.month, 15)
+        due_now = today >= switch_date
+    elif unpaid:
+        # Projection indicative si le membre reste sans payer les mois suivants.
+        projected = add_months(unpaid[0].period, 3)
+        switch_date = date(projected.year, projected.month, 15)
+        due_now = False
+    else:
+        switch_date = None
+        due_now = False
+    return {
+        "unpaid_months": unpaid,
+        "count": len(unpaid),
+        "fourth_due": fourth_due,
+        "switch_date": switch_date,
+        "due_now": due_now,
+    }
+
+
+def apply_automatic_arrears_switches(today=None, actor=None):
+    """Bascule automatiquement en bénévole tout membre actif ayant atteint le 15 du 4e mois impayé."""
+    today = today or timezone.localdate()
+    switched = []
+    candidate_ids = list(Member.objects.filter(active=True, kind=ACTIVE).order_by("pk").values_list("pk", flat=True))
+    for member_id in candidate_ids:
+        with transaction.atomic():
+            member = Member.objects.select_for_update().get(pk=member_id)
+            if not member.active or member.kind != ACTIVE:
+                continue
+            start_year = max(member.joined.year, member.status_since.year, 2025)
+            for y in range(start_year, today.year + 1):
+                if Policy.objects.filter(year=y).exists() and not FiscalClose.objects.filter(year=y).exists():
+                    generate_dues(member, y)
+            watch = arrears_watch(member, today)
+            if not watch["due_now"]:
+                continue
+            state = history_state(member)
+            if not state["valid"]:
+                continue
+            fourth_due = watch["fourth_due"]
+            switch_day = watch["switch_date"]
+            effective_date = max(switch_day, member.status_since)
+            paid_after = [
+                d for d in member.dues.filter(kind="monthly", period__gt=effective_date.replace(day=1)).prefetch_related("allocations")
+                if d.paid > ZERO
+            ]
+            if paid_after:
+                last_paid = max(d.period for d in paid_after)
+                effective_date = max(effective_date, date(last_paid.year, last_paid.month, 15))
+            if effective_date > today:
+                continue
+            # Conserver les échéances échues jusqu'au mois de bascule inclus et supprimer les mois futurs non payés.
+            closed_years = set(FiscalClose.objects.values_list("year", flat=True))
+            future_unpaid = [
+                d for d in member.dues.filter(kind="monthly", period__gt=effective_date.replace(day=1)).prefetch_related("allocations")
+                if d.paid == ZERO and d.period.year not in closed_years
+            ]
+            removed = len(future_unpaid)
+            if removed:
+                Due.objects.filter(pk__in=[d.pk for d in future_unpaid]).delete()
+            for pending in member.changes.filter(decision="pending"):
+                pending.decision = "refused"
+                pending.decision_reference = "Clôture auto (impayés)"
+                pending.decision_note = "Remplacée par la bascule automatique au 15 du 4e mois impayé."
+                pending.decided_by = actor
+                pending.decided_at = timezone.now()
+                pending.save(update_fields=["decision", "decision_reference", "decision_note", "decided_by", "decided_at"])
+            change = StatusChange.objects.create(
+                member=member,
+                previous=ACTIVE,
+                target=VOLUNTEER,
+                effective=effective_date,
+                decision="approved",
+                decision_reference=f"Auto-impayés {switch_day:%d/%m/%Y}",
+                reason=f"Bascule automatique le 15 du 4e mois de cotisation impayée ({fourth_due.period:%m/%Y}).",
+                origin="auto_arrears",
+                requested_by=actor,
+                decision_note="Application automatique de la règle du 15 du 4e mois impayé.",
+                decided_by=actor,
+                decided_at=timezone.now(),
+            )
+            member.kind = VOLUNTEER
+            member.status_since = effective_date
+            member.save(update_fields=["kind", "status_since"])
+            mandates = Mandate.objects.filter(
+                member=member, role__in=["president", "treasurer"], start__lte=today, end__gte=today
+            ).filter(Q(terminated_on__isnull=True) | Q(terminated_on__gt=today))
+            for mandate in mandates:
+                mandate.terminated_on = max(effective_date, mandate.start)
+                mandate.save(update_fields=["terminated_on"])
+                audit(actor, "mandate.terminated_by_status", mandate, status_change=change.pk)
+            audit(
+                actor,
+                "member.status_auto_arrears",
+                change,
+                switch_day=str(switch_day),
+                effective=str(effective_date),
+                fourth_period=str(fourth_due.period),
+                dues_removed=removed,
+            )
+            notify(
+                member,
+                f"status-{change.pk}-auto-arrears",
+                "Suite à 4 mois de cotisations impayées au 15 du mois, votre statut est passé automatiquement à membre bénévole. Les cotisations échues restent dues.",
+            )
+            switched.append(change)
+    return switched

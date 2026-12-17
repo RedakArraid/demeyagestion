@@ -1,0 +1,139 @@
+{% extends "base.html" %}
+{% block title %}{{ title }} | DÈMÈYA{% endblock %}
+{% block content %}
+<section class="shell section narrow">
+  <a class="back-link" href="{% url 'dashboard' %}">← Mon espace</a>
+  <h1>{{ title }}</h1>
+  <p class="lead">Choisissez si votre règlement concerne vos <strong>cotisations</strong> ou le <strong>remboursement d'une dette / d'un prêt</strong>, puis indiquez le montant versé hors application.</p>
+
+  <div class="grid two spaced">
+    <div class="card">
+      <span class="eyebrow">CÔTÉ COTISATIONS</span>
+      <h3>{{ open_dues_total|floatformat:2 }} € à régler</h3>
+      {% if open_dues %}
+      <p class="muted">{{ open_dues|length }} échéance(s) ouverte(s){% if prior_dues_total %} (dont {{ prior_dues_total|floatformat:2 }} € d'arriérés){% endif %}.</p>
+      {% else %}
+      <p class="muted">Vos cotisations sont à jour.</p>
+      {% endif %}
+    </div>
+    <div class="card">
+      <span class="eyebrow">CÔTÉ DETTE / PRÊT</span>
+      <h3>{{ active_loans_total|floatformat:2 }} € restant dû</h3>
+      {% if active_loans %}
+      <p class="muted">{{ active_loans|length }} dossier(s) de prêt / dette en cours.</p>
+      {% else %}
+      <p class="muted">Aucun prêt / dette ouvert enregistré sur votre fiche.</p>
+      {% endif %}
+    </div>
+  </div>
+
+  {{ due_amounts_map|json_script:"payment-due-amounts" }}
+  {{ loan_outstanding_map|json_script:"payment-loan-amounts" }}
+
+  <form method="post" enctype="multipart/form-data" class="card form" id="payment-declare-form">
+    {% csrf_token %}
+    {{ form.non_field_errors }}
+
+    <fieldset class="choice-fieldset">
+      <legend>{{ form.purpose.label }}</legend>
+      <div class="payment-side-grid">
+        {% for radio in form.purpose %}
+        <label class="side-choice-card" for="{{ radio.id_for_label }}">
+          {{ radio.tag }}
+          <span>
+            <strong>{{ radio.choice_label }}</strong>
+            {% if radio.data.value == "dues" %}
+            <small class="muted">Cotisation mensuelle, arriérés ou droit d'adhésion</small>
+            {% else %}
+            <small class="muted">Remboursement partiel ou total d'une dette / d'un prêt</small>
+            {% endif %}
+          </span>
+        </label>
+        {% endfor %}
+      </div>
+      {{ form.purpose.errors }}
+    </fieldset>
+
+    <div id="payment-dues-panel" class="payment-subpanel">
+      {% if open_dues %}
+      <p class="eyebrow">MONTANT RAPIDE · COTISATIONS</p>
+      <div class="amount-presets spaced">
+        <button type="button" class="amount-chip" data-due-preset="one" data-amount="{{ monthly_amount|floatformat:'2u' }}">1 mois ({{ monthly_amount|floatformat:0 }} €)</button>
+        {% if prior_dues_total > 0 %}
+        <button type="button" class="amount-chip" data-due-preset="prior" data-amount="{{ prior_dues_total|floatformat:'2u' }}">Arriérés ({{ prior_dues_total|floatformat:2 }} €)</button>
+        {% endif %}
+        <button type="button" class="amount-chip" data-due-preset="all" data-amount="{{ open_dues_total|floatformat:'2u' }}">Tout régler ({{ open_dues_total|floatformat:2 }} €)</button>
+      </div>
+      <div class="due-check-list">
+        <label class="due-check-title">{{ form.target_dues.label }}</label>
+        <p class="helptext">Cochez les mois précis que vous réglez : le montant se calcule automatiquement (ou laissez décoché pour solder les plus anciens).</p>
+        <div class="due-checks">
+          {% for checkbox in form.target_dues %}
+          <label class="due-check-item" for="{{ checkbox.id_for_label }}">
+            {{ checkbox.tag }}
+            <span>{{ checkbox.choice_label }}</span>
+          </label>
+          {% endfor %}
+        </div>
+        {{ form.target_dues.errors }}
+      </div>
+      {% else %}
+      <p class="muted">Aucune échéance de cotisation ouverte à régulariser.</p>
+      {% endif %}
+    </div>
+
+    <div id="payment-loan-panel" class="payment-subpanel" hidden>
+      <p>
+        <label for="{{ form.loan.id_for_label }}">{{ form.loan.label }}</label>
+        {{ form.loan }}
+        {{ form.loan.errors }}
+      </p>
+      {% if active_loans %}
+      <div class="amount-presets spaced" id="loan-quick-amounts">
+        {% for l in active_loans %}
+        <button type="button" class="amount-chip" data-loan-id="{{ l.pk }}" data-amount="{{ l.outstanding|floatformat:'2u' }}">Solder le prêt du {{ l.date|date:"d/m/Y" }} ({{ l.outstanding|floatformat:2 }} €)</button>
+        {% endfor %}
+      </div>
+      {% else %}
+      <p class="muted">Si votre prêt/dette n'apparaît pas encore dans cette liste, indiquez le montant remboursé et précisez-le ci-dessous : le trésorier rattachera votre dossier avant validation.</p>
+      {% endif %}
+    </div>
+
+    <p>
+      <label for="{{ form.amount.id_for_label }}">{{ form.amount.label }}</label>
+      {{ form.amount }}
+      {{ form.amount.errors }}
+    </p>
+    <p>
+      <label for="{{ form.date.id_for_label }}">{{ form.date.label }}</label>
+      {{ form.date }}
+      {{ form.date.errors }}
+    </p>
+    <p>
+      <label for="{{ form.method.id_for_label }}">{{ form.method.label }}</label>
+      {{ form.method }}
+      {{ form.method.errors }}
+    </p>
+    <p>
+      <label for="{{ form.reference.id_for_label }}">{{ form.reference.label }}</label>
+      {{ form.reference }}
+      <span class="helptext">{{ form.reference.help_text }}</span>
+      {{ form.reference.errors }}
+    </p>
+    <p>
+      <label for="{{ form.note.id_for_label }}">{{ form.note.label }}</label>
+      {{ form.note }}
+      <span class="helptext">{{ form.note.help_text }}</span>
+      {{ form.note.errors }}
+    </p>
+    <p>
+      <label for="{{ form.proof.id_for_label }}">{{ form.proof.label }}</label>
+      {{ form.proof }}
+      <span class="helptext">{{ form.proof.help_text }}</span>
+      {{ form.proof.errors }}
+    </p>
+
+    <button class="button" type="submit">Envoyer la déclaration au trésorier</button>
+  </form>
+</section>
+{% endblock %}

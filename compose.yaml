@@ -27,6 +27,19 @@ services:
     ports:
       - "127.0.0.1:8000:8000"
     restart: unless-stopped
+  scheduler:
+    build: .
+    command: ["python", "manage.py", "appliquer_bascules_impayes", "--daemon"]
+    env_file: .env
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_PORT: 5432
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - media_data:/app/media
+    restart: unless-stopped
 volumes:
   db_data:
   media_data:

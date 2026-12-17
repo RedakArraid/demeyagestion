@@ -212,13 +212,24 @@ class DueAdmin(ReadOnlyAdmin):
 class PaymentAdmin(RoleAdmin):
     view_roles=FINANCE
     edit_roles=FINANCE
-    list_display=("member","purpose","amount","date","method","state","reference")
+    list_display=("member","purpose","loan","amount","date","method","state","reference")
     list_filter=("state","purpose","method","date")
     search_fields=("member__last_name","reference")
     readonly_fields=("state","created","reviewed_at","reviewed_by","download")
     actions=("approve","refuse")
     def get_readonly_fields(self,request,obj=None):
-        return tuple(self.readonly_fields)+(("member","purpose","activity","amount","date","method","reference","note","proof") if obj else ())
+        extra=("member","purpose","activity","amount","date","method","reference","note","proof","target_dues")
+        if obj and (obj.state!="pending" or obj.purpose!="loan"):
+            extra=extra+("loan",)
+        return tuple(self.readonly_fields)+(extra if obj else ())
+    def formfield_for_foreignkey(self,db_field,request,**kwargs):
+        if db_field.name=="loan" and request.resolver_match and request.resolver_match.kwargs.get("object_id"):
+            try:
+                p=Payment.objects.get(pk=request.resolver_match.kwargs["object_id"])
+                kwargs["queryset"]=Loan.objects.filter(member=p.member,state="paid")
+            except Payment.DoesNotExist:
+                pass
+        return super().formfield_for_foreignkey(db_field,request,**kwargs)
     def has_change_permission(self,request,obj=None):
         return super().has_change_permission(request,obj) and (obj is None or obj.state=="pending")
     @admin.display(description="Justificatif sécurisé")
@@ -228,6 +239,26 @@ class PaymentAdmin(RoleAdmin):
     def approve(self,request,queryset): self.run_action(request,queryset,validate_payment)
     @admin.action(description="Refuser les déclarations")
     def refuse(self,request,queryset): self.run_action(request,queryset,refuse_payment)
+    def response_change(self,request,obj):
+        if "_validate_payment" in request.POST:
+            try:
+                validate_payment(obj.pk,request.user)
+            except (ValidationError,PermissionDenied) as exc:
+                msg=" ; ".join(exc.messages) if isinstance(exc,ValidationError) else "Action non autorisée."
+                self.message_user(request,msg,level=messages.ERROR)
+                return HttpResponseRedirect(reverse("admin:gestion_payment_change",args=[obj.pk]))
+            self.message_user(request,f"Paiement de {obj.amount:.2f} € validé pour {obj.member}.",level=messages.SUCCESS)
+            return HttpResponseRedirect(reverse("admin:gestion_payment_changelist"))
+        if "_refuse_payment" in request.POST:
+            try:
+                refuse_payment(obj.pk,request.user)
+            except (ValidationError,PermissionDenied) as exc:
+                msg=" ; ".join(exc.messages) if isinstance(exc,ValidationError) else "Action non autorisée."
+                self.message_user(request,msg,level=messages.ERROR)
+                return HttpResponseRedirect(reverse("admin:gestion_payment_change",args=[obj.pk]))
+            self.message_user(request,"Déclaration refusée.",level=messages.INFO)
+            return HttpResponseRedirect(reverse("admin:gestion_payment_changelist"))
+        return super().response_change(request,obj)
 
 @admin.register(Allocation,site=site)
 class AllocationAdmin(ReadOnlyAdmin):
@@ -522,3 +553,23 @@ class PublicDonationAdmin(RoleAdmin):
     def approve(self,request,queryset): self.run_action(request,queryset,validate_public_donation)
     @admin.action(description="Refuser les dons sélectionnés")
     def refuse(self,request,queryset): self.run_action(request,queryset,refuse_public_donation)
+    def response_change(self,request,obj):
+        if "_validate_public_donation" in request.POST:
+            try:
+                validate_public_donation(obj.pk,request.user)
+            except (ValidationError,PermissionDenied) as exc:
+                msg=" ; ".join(exc.messages) if isinstance(exc,ValidationError) else "Action non autorisée."
+                self.message_user(request,msg,level=messages.ERROR)
+                return HttpResponseRedirect(reverse("admin:gestion_publicdonation_change",args=[obj.pk]))
+            self.message_user(request,f"Don public de {obj.amount:.2f} € validé.",level=messages.SUCCESS)
+            return HttpResponseRedirect(reverse("admin:gestion_publicdonation_changelist"))
+        if "_refuse_public_donation" in request.POST:
+            try:
+                refuse_public_donation(obj.pk,request.user)
+            except (ValidationError,PermissionDenied) as exc:
+                msg=" ; ".join(exc.messages) if isinstance(exc,ValidationError) else "Action non autorisée."
+                self.message_user(request,msg,level=messages.ERROR)
+                return HttpResponseRedirect(reverse("admin:gestion_publicdonation_change",args=[obj.pk]))
+            self.message_user(request,"Don public refusé.",level=messages.INFO)
+            return HttpResponseRedirect(reverse("admin:gestion_publicdonation_changelist"))
+        return super().response_change(request,obj)

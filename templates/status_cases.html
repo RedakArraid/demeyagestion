@@ -2,10 +2,16 @@
 <section class="shell section">
   <a class="back-link" href="{% url 'dashboard' %}">← Tableau de bord</a>
   <h1>Registre des changements de statut</h1>
-  <p class="lead">Les bascules sont enregistrées, soumises au vote du bureau, puis appliquées après vérification par le président.</p>
+  <p class="lead">Les demandes volontaires sont soumises au vote du bureau. Les bascules pour impayés s'appliquent automatiquement le 15 du 4e mois impayé.</p>
   {% if can_propose or can_remind %}
   <div class="actions">{% if can_propose %}<a class="button" href="{% url 'status_propose' %}">Enregistrer une demande de membre</a>{% endif %}{% if can_remind %}<a class="button outline" href="{% url 'status_reminder' %}">Enregistrer un rappel écrit</a>{% endif %}</div>
   {% endif %}
+  <h2>Suivi automatique des impayés (15 du 4e mois impayé)</h2>
+  <p>Tout membre actif cumulant 4 mois de cotisations impayées bascule automatiquement en bénévole le 15 de ce 4e mois (les cotisations échues restent dues pour un éventuel retour).</p>
+  {% if can_apply_arrears %}
+  <form method="post" action="{% url 'status_apply_arrears' %}" class="actions spaced">{% csrf_token %}<button class="button outline small" type="submit">Vérifier et appliquer les bascules impayés maintenant</button></form>
+  {% endif %}
+  <div class="table-wrap"><table><thead><tr><th>Membre actif</th><th>Mois impayés</th><th>Date de bascule (le 15)</th><th>État</th></tr></thead><tbody>{% for w in arrears_watchlist %}<tr><td>{{ w.member }}</td><td>{{ w.count }} mois ({% for d in w.unpaid_months %}{{ d.period|date:"m/Y" }}{% if not forloop.last %}, {% endif %}{% endfor %})</td><td>{{ w.switch_date|date:"d/m/Y"|default:"—" }}</td><td>{% if w.due_now %}<span class="badge bad">Échéance atteinte</span>{% elif w.count == 3 %}<span class="badge warn">Dernier mois avant bascule</span>{% else %}<span class="badge info">Sous surveillance</span>{% endif %}</td></tr>{% empty %}<tr><td colspan="4">Aucun membre actif en retard de cotisation.</td></tr>{% endfor %}</tbody></table></div>
   <h2>Dossiers de bascule</h2>
   <div class="table-wrap"><table><thead><tr><th>Membre</th><th>Changement</th><th>Origine</th><th>Demande</th><th>Décision</th><th>Date effective</th><th></th></tr></thead><tbody>{% for c in cases %}<tr><td>{{ c.member }}</td><td>{{ c.get_previous_display }} → {{ c.get_target_display }}</td><td>{{ c.get_origin_display }}</td><td>{{ c.requested|date:"d/m/Y" }}</td><td><span class="badge {% if c.decision == 'approved' %}ok{% elif c.decision == 'pending' %}warn{% else %}bad{% endif %}">{{ c.get_decision_display }}</span></td><td>{{ c.effective|date:"d/m/Y"|default:"—" }}</td><td><a href="{% url 'status_case' c.pk %}">Ouvrir</a></td></tr>{% empty %}<tr><td colspan="7">Aucun dossier.</td></tr>{% endfor %}</tbody></table></div>
   <h2>Rappels écrits et impayés</h2>

@@ -45,9 +45,9 @@
       <a class="button outline" href="{% url 'reconcile' %}">Rapprochement</a>
     </div>
     <div class="actions card-actions-sep">
-      <a class="button small outline" href="{% url 'admin:gestion_payment_changelist' %}?state__exact=pending">Vérifier les déclarations en attente</a>
-      <a class="button small outline" href="{% url 'admin:gestion_publicdonation_changelist' %}?state__exact=pending">Dons publics en attente</a>
-      <a class="button small outline" href="{% url 'admin:gestion_payment_add' %}">Saisir un paiement reçu</a>
+      <a class="button small" href="{% url 'record_direct_payment' %}">+ Enregistrer un paiement reçu</a>
+      <a class="button small outline" href="{% url 'record_debt' %}">+ Enregistrer une dette / un prêt</a>
+      <a class="button small outline" href="{% url 'admin:gestion_payment_changelist' %}?state__exact=pending">Toutes les déclarations</a>
       <a class="button small outline" href="{% url 'admin:gestion_ledgerentry_add' %}">Nouvelle écriture</a>
     </div>
     <form class="actions card-footer" action="{% url 'finance_report' year %}" method="get">
@@ -56,6 +56,69 @@
       <button class="button small outline" type="submit">PDF du mois</button>
     </form>
   </div>
+
+  {% if pending_payment_list %}
+  <div class="card">
+    <h3>Déclarations de paiement à valider ({{ pending_payments }})</h3>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Adhérent</th><th>Côté / détail</th><th class="num-cell">Montant</th><th>Date &amp; moyen</th><th>Justificatif</th><th>Décision en 1 clic</th></tr></thead>
+        <tbody>
+          {% for p in pending_payment_list %}
+          <tr>
+            <td><strong>{{ p.member }}</strong></td>
+            <td>
+              <span class="badge {% if p.purpose == 'loan' %}warn{% elif p.purpose == 'donation' %}info{% else %}neutral{% endif %}">{{ p.get_purpose_display }}</span>
+              {% if p.purpose == "loan" and p.loan %}<br><small class="muted">Prêt du {{ p.loan.date|date:"d/m/Y" }} · reste {{ p.loan.outstanding|floatformat:2 }} €</small>{% endif %}
+              {% if p.target_dues.all %}<br><small class="muted">{% for d in p.target_dues.all %}{{ d.period|date:"m/Y" }}{% if not forloop.last %}, {% endif %}{% endfor %}</small>{% endif %}
+              {% if p.note %}<br><small class="muted">{{ p.note|truncatechars:80 }}</small>{% endif %}
+            </td>
+            <td class="num-cell"><strong>{{ p.amount|floatformat:2 }} €</strong></td>
+            <td>{{ p.date|date:"d/m/Y" }}<br><small class="muted">{{ p.get_method_display }}{% if p.reference %} · {{ p.reference }}{% endif %}</small></td>
+            <td>{% if p.proof %}<a href="{% url 'private_download' 'payment' p.pk %}">Voir</a>{% else %}—{% endif %}</td>
+            <td>
+              <div class="actions">
+                <form method="post" action="{% url 'review_payment_quick' p.pk %}">{% csrf_token %}<input type="hidden" name="decision" value="validate"><button class="button small" type="submit">✓ Valider</button></form>
+                <form method="post" action="{% url 'review_payment_quick' p.pk %}">{% csrf_token %}<input type="hidden" name="decision" value="refuse"><button class="button small outline" type="submit">✕ Refuser</button></form>
+                {% if p.purpose == "loan" and not p.loan_id %}
+                <a class="button small outline" href="{% url 'record_debt' %}?member={{ p.member_id }}&payment={{ p.pk }}">Rattacher la dette →</a>
+                {% endif %}
+              </div>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {% endif %}
+
+  {% if pending_donation_list %}
+  <div class="card">
+    <h3>Dons publics à valider ({{ pending_public_donations }})</h3>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Donateur</th><th>Campagne</th><th class="num-cell">Montant</th><th>Moyen</th><th>Décision en 1 clic</th></tr></thead>
+        <tbody>
+          {% for d in pending_donation_list %}
+          <tr>
+            <td><strong>{{ d.first_name }} {{ d.last_name }}</strong><br><small class="muted">{{ d.get_status_kind_display }}</small></td>
+            <td>{{ d.activity|default:"Don général" }}</td>
+            <td class="num-cell"><strong>{{ d.amount|floatformat:2 }} €</strong></td>
+            <td>{{ d.get_method_display }}{% if d.reference %} · {{ d.reference }}{% endif %}</td>
+            <td>
+              <div class="actions">
+                <form method="post" action="{% url 'review_public_donation_quick' d.pk %}">{% csrf_token %}<input type="hidden" name="decision" value="validate"><button class="button small" type="submit">✓ Valider</button></form>
+                <form method="post" action="{% url 'review_public_donation_quick' d.pk %}">{% csrf_token %}<input type="hidden" name="decision" value="refuse"><button class="button small outline" type="submit">✕ Refuser</button></form>
+              </div>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {% endif %}
   {% endif %}
 
   {% if report_activity %}
@@ -81,19 +144,23 @@
   <div class="grid two">
     {% include "_member_card.html" with compact=True %}
     <div class="card">
-      <h3>Mes cotisations</h3>
+      <h3>Mes cotisations &amp; dettes</h3>
       <p>Versées pour {{ year }} : <strong>{{ paid|floatformat:2 }} €</strong></p>
-      <p>Échéances impayées : <strong>{{ outstanding|floatformat:2 }} €</strong></p>
-      <p class="muted">Seuls les paiements validés par le trésorier réduisent les échéances dues.</p>
+      <p>Cotisations impayées : <strong>{{ outstanding|floatformat:2 }} €</strong></p>
+      {% if active_loans %}<p>Dette / prêt à rembourser : <strong>{{ member_debt_total|floatformat:2 }} €</strong></p>{% endif %}
+      <p class="muted">Seuls les paiements validés par le trésorier réduisent les échéances et dettes dues.</p>
     </div>
   </div>
 
   {% if can_declare_payment %}
   <div class="card">
-    <h3>Régler ou déclarer mes cotisations</h3>
-    <p>Virement, espèces, chèque ou autre règlement auprès de DÈMÈYA : si vous avez déjà payé, déclarez votre règlement ici.</p>
+    <h3>Déclarer un paiement (cotisation ou dette)</h3>
+    <p>Vous pouvez choisir exactement si votre règlement concerne vos <strong>cotisations</strong> ou le <strong>remboursement d'une dette / d'un prêt</strong>.</p>
     <div class="actions">
-      <a class="button" href="{% url 'member_action' 'payment' %}">Déclarer un paiement déjà effectué</a>
+      <a class="button" href="{% url 'member_action' 'payment' %}?cote=cotisation">Déclarer un paiement déjà effectué</a>
+      {% if active_loans %}
+      <a class="button outline" href="{% url 'member_action' 'payment' %}?cote=dette">Rembourser une dette / un prêt ({{ member_debt_total|floatformat:2 }} €)</a>
+      {% endif %}
       {% if association.helloasso_dues_url %}<a class="button outline" href="{{ association.helloasso_dues_url }}" rel="noopener noreferrer">Payer en ligne via HelloAsso</a>{% endif %}
     </div>
     {% if association.helloasso_dues_url %}<p class="muted">Après votre règlement sur HelloAsso, revenez déclarer le montant destiné à DÈMÈYA (hors contribution volontaire) et la référence. La vérification reste manuelle.</p>{% endif %}

@@ -5,7 +5,7 @@ from django.contrib.auth.forms import AuthenticationForm
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.utils import timezone
-from .models import Admission, Payment, PublicDonation, Aid, Loan, StatusChange, MemberType, Member, BankLine, LedgerEntry, Activity, FamilyEvent
+from .models import Admission, Due, Payment, PublicDonation, Aid, Loan, StatusChange, MemberType, Member, BankLine, LedgerEntry, Activity, FamilyEvent, ZERO
 from .whatsapp import COUNTRY_CODES, combine_phone, find_member_by_phone, normalize_phone, split_phone
 
 
@@ -142,24 +142,223 @@ class AdmissionForm(forms.ModelForm):
         labels={"email":"Adresse e-mail","kind":"Type d'adhésion souhaité"}
 
 class PaymentForm(forms.ModelForm):
+    MEMBER_PURPOSE_CHOICES = [
+        ("dues", "Côté cotisation / adhésion"),
+        ("loan", "Côté dette / remboursement de prêt"),
+    ]
+    purpose = forms.ChoiceField(
+        label="Que souhaitez-vous régler ?",
+        choices=MEMBER_PURPOSE_CHOICES,
+        initial="dues",
+        required=False,
+        widget=forms.RadioSelect,
+    )
+    target_dues = forms.ModelMultipleChoiceField(
+        label="Échéances à régler (facultatif)",
+        queryset=Due.objects.none(),
+        required=False,
+        widget=forms.CheckboxSelectMultiple,
+    )
+
     class Meta:
-        model=Payment
-        fields=["amount","date","method","reference","note","proof"]
-        widgets={"date":forms.DateInput(attrs={"type":"date"},format="%Y-%m-%d")}
-        labels={"amount":"Montant (€)","date":"Date du paiement","method":"Moyen de paiement",
-            "reference":"Référence du règlement (facultative)","note":"Périodes ou précisions",
-            "proof":"Justificatif (facultatif)"}
-        help_texts={"reference":"Ex. référence du virement, numéro de chèque ou référence de transaction HelloAsso. Ne saisissez jamais votre numéro de carte ni votre code bancaire.",
-                    "note":"Indiquez les mois concernés si utile. Le trésorier contrôle la réception ; l’affectation suit les échéances les plus anciennes.",
-                    "proof":"PDF, JPG, PNG ou WebP, 10 Mo maximum. Masquez les informations bancaires inutiles."}
-    def __init__(self,*args,**kwargs):
-        super().__init__(*args,**kwargs)
-        self.fields["method"].label="Moyen utilisé pour le règlement hors application"
+        model = Payment
+        fields = ["purpose", "loan", "target_dues", "amount", "date", "method", "reference", "note", "proof"]
+        widgets = {"date": forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d")}
+        labels = {
+            "loan": "Dette / prêt à rembourser",
+            "amount": "Montant (€)",
+            "date": "Date du paiement",
+            "method": "Moyen de paiement",
+            "reference": "Référence du règlement (facultative)",
+            "note": "Précisions",
+            "proof": "Justificatif (facultatif)",
+        }
+        help_texts = {
+            "reference": "Ex. référence du virement, numéro de chèque ou référence de transaction. Ne saisissez jamais votre numéro de carte ni votre code bancaire.",
+            "note": "Ajoutez toute précision utile (ex. mois réglés ou détail du remboursement de dette).",
+            "proof": "PDF, JPG, PNG ou WebP, 10 Mo maximum. Masquez les informations bancaires inutiles.",
+        }
+
+    def __init__(self, *args, member=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.member = member
+        self.fields["method"].label = "Moyen utilisé pour le règlement hors application"
+        if member is not None:
+            open_due_ids = [d.pk for d in member.dues.prefetch_related("allocations").order_by("period", "kind") if d.outstanding > ZERO]
+            self.fields["target_dues"].queryset = Due.objects.filter(pk__in=open_due_ids).order_by("period", "kind")
+            self.fields["target_dues"].label_from_instance = (
+                lambda d: f"{d.get_kind_display()} {d.period:%m/%Y} — reste {d.outstanding:.2f} €"
+            )
+            open_loans = [l for l in member.loans.filter(state="paid").order_by("date", "pk") if l.outstanding > ZERO]
+            self.fields["loan"].queryset = Loan.objects.filter(pk__in=[l.pk for l in open_loans]).order_by("date", "pk")
+            self.fields["loan"].label_from_instance = (
+                lambda l: f"Prêt / dette du {l.date:%d/%m/%Y} — reste {l.outstanding:.2f} €"
+            )
+            if len(open_loans) == 1 and not self.is_bound:
+                self.fields["loan"].initial = open_loans[0]
+        else:
+            self.fields["loan"].queryset = Loan.objects.none()
+        self.fields["loan"].required = False
+        self.fields["loan"].empty_label = "Aucune dette rattachée / à préciser par le trésorier"
+
+    def clean_purpose(self):
+        return self.cleaned_data.get("purpose") or "dues"
+
     def clean_date(self):
-        day=self.cleaned_data["date"]
-        if day>timezone.localdate():
+        day = self.cleaned_data["date"]
+        if day > timezone.localdate():
             raise forms.ValidationError("La date ne peut pas être future.")
         return day
+
+    def clean(self):
+        data = super().clean()
+        purpose = data.get("purpose") or "dues"
+        if purpose == "loan":
+            data["target_dues"] = Due.objects.none()
+            loan = data.get("loan")
+            if loan is None and self.member is not None:
+                open_loans = [l for l in self.member.loans.filter(state="paid").order_by("date", "pk") if l.outstanding > ZERO]
+                if len(open_loans) == 1:
+                    loan = open_loans[0]
+                    data["loan"] = loan
+            if loan is not None and data.get("amount") and data["amount"] > loan.outstanding:
+                self.add_error("amount", f"Ce montant dépasse le reste à rembourser sur cette dette ({loan.outstanding:.2f} €).")
+        else:
+            data["loan"] = None
+            if self.member is not None:
+                total_open = sum((d.outstanding for d in self.member.dues.prefetch_related("allocations")), ZERO)
+                if total_open > ZERO and data.get("amount") and data["amount"] > total_open:
+                    self.add_error("amount", f"Ce montant dépasse vos cotisations impayées ({total_open:.2f} €).")
+        return data
+
+
+class DirectPaymentForm(forms.Form):
+    """Permet au trésorier d'enregistrer et valider immédiatement un paiement reçu."""
+
+    member = forms.ModelChoiceField(
+        label="Adhérent",
+        queryset=Member.objects.filter(active=True).order_by("last_name", "first_name"),
+    )
+    purpose = forms.ChoiceField(
+        label="Côté / affectation",
+        choices=[
+            ("dues", "Côté cotisation / adhésion"),
+            ("loan", "Côté dette / remboursement de prêt"),
+            ("donation", "Don d'un membre"),
+        ],
+        initial="dues",
+    )
+    loan = forms.ModelChoiceField(
+        label="Dette / prêt concerné (si côté dette)",
+        queryset=Loan.objects.none(),
+        required=False,
+    )
+    activity = forms.ModelChoiceField(
+        label="Campagne soutenue (si don ciblé)",
+        queryset=Activity.objects.filter(published=True).order_by("-date"),
+        required=False,
+    )
+    amount = forms.DecimalField(label="Montant reçu (€)", min_value=Decimal("0.01"), max_digits=11, decimal_places=2)
+    date = forms.DateField(label="Date de réception", initial=timezone.localdate, widget=forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"))
+    method = forms.ChoiceField(label="Moyen de paiement", choices=Payment._meta.get_field("method").choices, initial="transfer")
+    reference = forms.CharField(label="Référence bancaire / reçu (facultative)", max_length=120, required=False)
+    note = forms.CharField(label="Précisions (facultatives)", max_length=1000, required=False, widget=forms.Textarea(attrs={"rows": 2}))
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        open_loans = [l.pk for l in Loan.objects.filter(state="paid").select_related("member") if l.outstanding > ZERO]
+        self.fields["loan"].queryset = Loan.objects.filter(pk__in=open_loans).select_related("member").order_by("member__last_name", "date")
+        self.fields["loan"].label_from_instance = lambda l: f"{l.member} — {l.date:%d/%m/%Y} (reste {l.outstanding:.2f} €)"
+
+    def clean_date(self):
+        day = self.cleaned_data["date"]
+        if day > timezone.localdate():
+            raise forms.ValidationError("La date ne peut pas être future.")
+        return day
+
+    def clean(self):
+        data = super().clean()
+        if data.get("purpose") == "loan" and data.get("loan") and data.get("member"):
+            if data["loan"].member_id != data["member"].pk:
+                self.add_error("loan", "Ce prêt appartient à un autre adhérent.")
+        return data
+
+
+class RecordDebtForm(forms.Form):
+    """Enregistre ou rattache en une étape une dette / un prêt à rembourser pour un adhérent."""
+
+    ACCOUNTING_MODES = [
+        ("new_disbursement", "Nouveau décaissement (sortie de trésorerie à la date choisie)"),
+        ("attach_existing", "Rattacher une écriture « Autre sortie » déjà enregistrée (solde inchangé)"),
+    ]
+    member = forms.ModelChoiceField(
+        label="Adhérent concerné",
+        queryset=Member.objects.filter(active=True).order_by("last_name", "first_name"),
+    )
+    accounting_mode = forms.ChoiceField(
+        label="Origine comptable",
+        choices=ACCOUNTING_MODES,
+        initial="new_disbursement",
+        widget=forms.RadioSelect,
+    )
+    source_entry = forms.ModelChoiceField(
+        label="Écriture existante à reclasser en dette",
+        queryset=LedgerEntry.objects.none(),
+        required=False,
+    )
+    amount = forms.DecimalField(
+        label="Montant de la dette / du prêt (€)",
+        min_value=Decimal("0.01"),
+        max_digits=11,
+        decimal_places=2,
+        required=False,
+    )
+    date = forms.DateField(
+        label="Date d'octroi / décaissement",
+        initial=timezone.localdate,
+        required=False,
+        widget=forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"),
+    )
+    reason = forms.CharField(
+        label="Motif / libellé de la dette",
+        max_length=2000,
+        widget=forms.Textarea(attrs={"rows": 2}),
+    )
+    decision_reference = forms.CharField(
+        label="Référence de décision / PV",
+        max_length=250,
+    )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        available = LedgerEntry.objects.filter(
+            direction="out", category="other_out", payment__isnull=True, reversal__isnull=True
+        ).order_by("-date", "-pk")
+        self.fields["source_entry"].queryset = available
+        self.fields["source_entry"].label_from_instance = (
+            lambda e: f"{e.date:%d/%m/%Y} — {e.amount:.2f} € — {e.label}"
+        )
+        if not self.is_bound:
+            self.initial.setdefault("decision_reference", f"Décision bureau {timezone.localdate():%d/%m/%Y}")
+
+    def clean(self):
+        data = super().clean()
+        mode = data.get("accounting_mode")
+        if mode == "attach_existing":
+            entry = data.get("source_entry")
+            if not entry:
+                self.add_error("source_entry", "Sélectionnez l'écriture existante à rattacher à cet adhérent.")
+            else:
+                data["amount"] = entry.amount
+                data["date"] = entry.date
+        else:
+            if not data.get("amount") or data["amount"] <= ZERO:
+                self.add_error("amount", "Indiquez le montant de la dette.")
+            if not data.get("date"):
+                self.add_error("date", "Indiquez la date du décaissement.")
+            elif data["date"] > timezone.localdate():
+                self.add_error("date", "La date ne peut pas être future.")
+        return data
 
 class AidForm(forms.ModelForm):
     class Meta:
@@ -223,15 +422,27 @@ class RepayForm(forms.Form):
 class ReverseForm(forms.Form):
     reason=forms.CharField(label="Motif de la contrepassation",max_length=250)
 
-class DonationForm(PaymentForm):
-    class Meta(PaymentForm.Meta):
-        fields=PaymentForm.Meta.fields+["activity"]
-        labels={**PaymentForm.Meta.labels,"note":"Précisions (facultatives)","activity":"Campagne soutenue (facultatif)"}
-        help_texts={**PaymentForm.Meta.help_texts,"note":"Le trésorier contrôle la réception avant de comptabiliser le don."}
+class DonationForm(forms.ModelForm):
+    class Meta:
+        model=Payment
+        fields=["amount","date","method","reference","note","proof","activity"]
+        widgets={"date":forms.DateInput(attrs={"type":"date"},format="%Y-%m-%d")}
+        labels={"amount":"Montant (€)","date":"Date du paiement","method":"Moyen de paiement",
+            "reference":"Référence du règlement (facultative)","note":"Précisions (facultatives)",
+            "proof":"Justificatif (facultatif)","activity":"Campagne soutenue (facultatif)"}
+        help_texts={"reference":"Ex. référence du virement, numéro de chèque ou référence de transaction HelloAsso.",
+                    "note":"Le trésorier contrôle la réception avant de comptabiliser le don.",
+                    "proof":"PDF, JPG, PNG ou WebP, 10 Mo maximum."}
     def __init__(self,*args,**kwargs):
         super().__init__(*args,**kwargs)
         self.instance.purpose="donation"
+        self.fields["method"].label="Moyen utilisé pour le règlement hors application"
         self.fields["activity"].queryset=Activity.objects.filter(published=True)
+    def clean_date(self):
+        day=self.cleaned_data["date"]
+        if day>timezone.localdate():
+            raise forms.ValidationError("La date ne peut pas être future.")
+        return day
 
 class FamilyEventForm(forms.ModelForm):
     class Meta:

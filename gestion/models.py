@@ -162,7 +162,7 @@ class StatusChange(models.Model):
     decision = models.CharField(max_length=16, choices=[("pending","En attente"),("approved","Validé"),("refused","Refusé")], default="pending")
     decision_reference = models.CharField(max_length=250, blank=True)
     reason = models.TextField(blank=True, max_length=2000)
-    origin = models.CharField(max_length=16,choices=[("legacy","Historique"),("member","Demande du membre"),("staff","Demande écrite enregistrée par un responsable"),("arrears","Signalement pour impayés")],default="legacy")
+    origin = models.CharField(max_length=16,choices=[("legacy","Historique"),("member","Demande du membre"),("staff","Demande écrite enregistrée par un responsable"),("arrears","Signalement pour impayés"),("auto_arrears","Bascule automatique (15 du 4e mois impayé)")],default="legacy")
     requested_by = models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.PROTECT,null=True,blank=True,related_name="requested_status_changes")
     request_reference = models.CharField(max_length=250,blank=True)
     reminder = models.ForeignKey(ContributionReminder,on_delete=models.PROTECT,null=True,blank=True,related_name="status_changes")
@@ -266,9 +266,11 @@ class Attendance(models.Model):
         verbose_name_plural = "présences aux activités"
 
 class Payment(models.Model):
-    purpose = models.CharField(max_length=12, choices=[("dues","Cotisation / adhésion"),("donation","Don")], default="dues")
+    purpose = models.CharField("Côté / motif", max_length=12, choices=[("dues","Cotisation / adhésion"),("loan","Remboursement de dette / prêt"),("donation","Don")], default="dues")
     member = models.ForeignKey(Member, on_delete=models.PROTECT, related_name="payments")
     activity = models.ForeignKey(Activity, on_delete=models.PROTECT, null=True, blank=True, related_name="declared_donations")
+    loan = models.ForeignKey("Loan", on_delete=models.PROTECT, null=True, blank=True, related_name="declared_payments", verbose_name="Dette / prêt concerné")
+    target_dues = models.ManyToManyField("Due", blank=True, related_name="targeted_payments", verbose_name="Échéances choisies")
     amount = models.DecimalField(max_digits=11, decimal_places=2, validators=POS)
     date = models.DateField(default=timezone.localdate)
     method = models.CharField(max_length=15, choices=[("transfer","Virement"),("cash","Espèces"),("cheque","Chèque"),("card","Carte bancaire (hors application)"),("helloasso","HelloAsso"),("other","Autre")])
@@ -285,6 +287,10 @@ class Payment(models.Model):
     def clean(self):
         if self.activity_id and self.purpose!="donation":
             raise ValidationError("Une activité ne peut être associée qu’à un don.")
+        if self.loan_id and self.purpose!="loan":
+            raise ValidationError("Une dette ou un prêt ne peut être associé qu’à un remboursement de dette.")
+        if self.loan_id and self.member_id and self.loan.member_id!=self.member_id:
+            raise ValidationError("Cette dette n’appartient pas à cet adhérent.")
     def __str__(self):
         return f"{self.member} – {self.amount} € ({self.date})"
 

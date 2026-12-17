@@ -8,7 +8,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST, require_http_methods
 from .models import Member,StatusChange,ContributionReminder,MemberType
 from .permissions import BOARD,ADMINISTRATION,FINANCE,PRESIDENT,can
-from .status_workflow import (submit_status_change,record_contribution_reminder,arrears_reasons,
+from .status_workflow import (submit_status_change,record_contribution_reminder,arrears_reasons,arrears_watch,apply_automatic_arrears_switches,
     open_status_vote,cast_status_vote,record_vote_absence,decide_status,ballot_summary,transition_reasons)
 from .services import add_months
 
@@ -32,8 +32,28 @@ def cases(request):
     for r in ContributionReminder.objects.select_related("member").filter(member__active=True,member__kind=MemberType.ACTIVE).order_by("-sent_on")[:200]:
         reasons=arrears_reasons(r,today)
         reminders.append({"item":r,"deadline":add_months(r.sent_on,3),"reasons":reasons,"ready":not reasons})
+    arrears_watchlist=[]
+    for m in Member.objects.filter(active=True,kind=MemberType.ACTIVE).order_by("last_name","first_name"):
+        watch=arrears_watch(m,today)
+        if watch["count"]>0:
+            arrears_watchlist.append({"member":m,**watch})
     return render(request,"status_cases.html",{"cases":StatusChange.objects.select_related("member").order_by("-requested")[:200],
-        "reminders":reminders,"can_propose":can(request.user,ADMINISTRATION),"can_remind":can(request.user,FINANCE)})
+        "reminders":reminders,"arrears_watchlist":arrears_watchlist,
+        "can_propose":can(request.user,ADMINISTRATION),"can_remind":can(request.user,FINANCE),
+        "can_apply_arrears":can(request.user,FINANCE|{PRESIDENT})})
+
+@login_required
+@never_cache
+@require_POST
+def apply_arrears_now(request):
+    if not can(request.user,FINANCE|{PRESIDENT}):
+        raise PermissionDenied
+    switched=apply_automatic_arrears_switches(actor=request.user)
+    if switched:
+        messages.success(request,f"{len(switched)} bascule(s) automatique(s) vers bénévole appliquée(s) (15 du 4e mois impayé).")
+    else:
+        messages.info(request,"Aucun membre actif n'a atteint le 15 du 4e mois impayé à ce jour.")
+    return redirect("status_cases")
 
 @login_required
 @never_cache

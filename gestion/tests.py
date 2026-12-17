@@ -855,3 +855,65 @@ class GestionTests(TestCase):
         s.save()
         fallback_resp=self.client.post(reverse("login"),{"step":"password","identifier":"+33612345678","password":"DemeyaTest2026!"})
         self.assertRedirects(fallback_resp,reverse("dashboard"))
+
+    def test_member_choice_between_dues_and_debt_and_quick_treasurer_validation(self):
+        from .services import record_member_debt
+        LedgerEntry.objects.create(date=self.today,direction="in",category="grant",amount=D("800.00"),label="Subvention test",recorded_by=self.admin)
+        # Reclasser une écriture other_out existante en dette sans changer la trésorerie
+        old_out=LedgerEntry.objects.create(date=self.today,direction="out",category="other_out",amount=D("300.00"),label="Prêt historique test",recorded_by=self.admin)
+        bal_before=balance()
+        loan=record_member_debt(self.m.pk,None,None,"Prêt solidaire test","PV bureau",self.admin,source_entry_id=old_out.pk)
+        self.assertEqual(balance(),bal_before)
+        self.assertEqual(loan.state,"paid")
+        self.assertEqual(loan.outstanding,D("300.00"))
+
+        # Côté membre : choix explicite côté cotisation avec échéance ciblée
+        self.client.force_login(self.u)
+        page=self.client.get(reverse("member_action",args=["payment"]))
+        self.assertContains(page,"Côté cotisation / adhésion")
+        self.assertContains(page,"Côté dette / remboursement de prêt")
+        target_due=self.m.dues.filter(kind="monthly").order_by("period")[2]
+        r_dues=self.client.post(reverse("member_action",args=["payment"]),{
+            "purpose":"dues","target_dues":[str(target_due.pk)],"amount":"20.00","date":str(self.today),"method":"transfer","reference":"COT-TEST",
+        })
+        self.assertRedirects(r_dues,reverse("dashboard"))
+        p_dues=Payment.objects.get(reference="COT-TEST")
+        self.assertEqual(list(p_dues.target_dues.values_list("pk",flat=True)),[target_due.pk])
+
+        # Côté membre : choix explicite côté dette
+        r_debt=self.client.post(reverse("member_action",args=["payment"]),{
+            "purpose":"loan","loan":str(loan.pk),"amount":"120.00","date":str(self.today),"method":"transfer","reference":"DET-1",
+        })
+        self.assertRedirects(r_debt,reverse("dashboard"))
+        p_debt=Payment.objects.get(reference="DET-1")
+        self.assertEqual(p_debt.purpose,"loan")
+        self.assertEqual(p_debt.loan_id,loan.pk)
+
+        # Validation en 1 clic par le trésorier depuis le tableau de bord
+        self.client.force_login(self.admin)
+        dash=self.client.get(reverse("dashboard"))
+        self.assertContains(dash,"Déclarations de paiement à valider")
+        self.assertRedirects(self.client.post(reverse("review_payment_quick",args=[p_dues.pk]),{"decision":"validate"}),reverse("dashboard"))
+        target_due.refresh_from_db()
+        self.assertEqual(target_due.outstanding,ZERO)
+
+        self.assertRedirects(self.client.post(reverse("review_payment_quick",args=[p_debt.pk]),{"decision":"validate"}),reverse("dashboard"))
+        loan.refresh_from_db()
+        self.assertEqual(loan.outstanding,D("180.00"))
+        self.assertEqual(loan.state,"paid")
+
+        # Reçu PDF pour remboursement de dette
+        self.client.force_login(self.u)
+        receipt=self.client.get(reverse("payment_receipt",args=[p_debt.pk]))
+        self.assertEqual(receipt.status_code,200)
+        self.assertTrue(b"".join(receipt.streaming_content).startswith(b"%PDF-"))
+
+        # Saisie directe par le trésorier pour solder la dette (fermeture automatique du prêt)
+        self.client.force_login(self.admin)
+        direct=self.client.post(reverse("record_direct_payment"),{
+            "member":str(self.m.pk),"purpose":"loan","loan":str(loan.pk),"amount":"180.00","date":str(self.today),"method":"transfer","reference":"DET-SOLDE",
+        })
+        self.assertRedirects(direct,reverse("dashboard"))
+        loan.refresh_from_db()
+        self.assertEqual(loan.outstanding,ZERO)
+        self.assertEqual(loan.state,"closed")

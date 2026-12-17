@@ -6,7 +6,7 @@ from django.db import transaction
 from django.db.models import Sum
 from django.utils import timezone
 from .models import (Member, MemberType, Admission, Policy, StatusChange, Due, Payment,
-    PublicDonation, Allocation, Aid, Loan, LedgerEntry, BankLine, Audit, Notification, FiscalClose, ZERO)
+    PublicDonation, Allocation, Aid, Loan, LoanInstallment, LedgerEntry, BankLine, Audit, Notification, FiscalClose, ZERO)
 from .permissions import can, FINANCE, ADMINISTRATION, PRESIDENT
 from .whatsapp import find_member_by_phone
 
@@ -114,7 +114,45 @@ def validate_payment(pk, actor):
         audit(actor,"donation.validated",payment,entry=entry.pk)
         notify(member,f"payment-{pk}-validated",f"Votre don de {payment.amount} € a été confirmé.")
         return entry
+    if payment.purpose == "loan":
+        if payment.loan_id:
+            loan = Loan.objects.select_for_update().get(pk=payment.loan_id)
+        else:
+            open_loans = [l for l in Loan.objects.select_for_update().filter(member=member, state="paid").order_by("date", "pk") if l.outstanding > ZERO]
+            if len(open_loans) != 1:
+                raise ValidationError("Associez d'abord la dette ou le prêt en cours de cet adhérent avant de valider ce remboursement.")
+            loan = open_loans[0]
+            payment.loan = loan
+        if loan.member_id != member.pk:
+            raise ValidationError("Cette dette n'appartient pas à cet adhérent.")
+        remaining_debt = loan.outstanding
+        if loan.state != "paid" or not ZERO < payment.amount <= remaining_debt:
+            raise ValidationError(f"Le montant ({payment.amount} €) est incompatible avec le reste à rembourser ({remaining_debt} €).")
+        entry = LedgerEntry.objects.create(
+            date=payment.date,
+            direction="in",
+            category="loan_in",
+            amount=payment.amount,
+            label=f"Remboursement prêt / dette – {member}"[:250],
+            loan=loan,
+            member=member,
+            payment=payment,
+            recorded_by=actor,
+        )
+        if loan.outstanding == ZERO:
+            loan.state = "closed"
+            loan.save(update_fields=["state"])
+        payment.state = "validated"
+        payment.reviewed_by = actor
+        payment.reviewed_at = timezone.now()
+        payment.save(update_fields=["loan", "state", "reviewed_by", "reviewed_at"])
+        audit(actor, "loan_payment.validated", payment, entry=entry.pk, loan=loan.pk)
+        notify(member, f"payment-{pk}-validated", f"Votre remboursement de dette de {payment.amount} € a été validé.")
+        return entry
     dues = list(Due.objects.select_for_update().filter(member=member).order_by("deadline","kind","pk"))
+    targeted_ids = set(payment.target_dues.filter(member=member).values_list("pk", flat=True))
+    if targeted_ids:
+        dues = [d for d in dues if d.pk in targeted_ids] + [d for d in dues if d.pk not in targeted_ids]
     outstanding = sum((d.outstanding for d in dues),ZERO)
     if payment.amount > outstanding:
         raise ValidationError("Montant supérieur aux échéances ouvertes : générez les échéances ou vérifiez l'affectation.")
@@ -338,6 +376,92 @@ def repay_loan(pk, amount, day, label, actor):
         loan.save(update_fields=["state"])
     audit(actor,"loan.repaid",loan,entry=entry.pk)
     return entry
+
+@transaction.atomic
+def record_member_debt(member_id, amount, day, reason, decision_reference, actor, source_entry_id=None, attach_payment_id=None):
+    """Enregistre en une étape une dette / un prêt décaissé pour un adhérent (nouveau ou reclassé depuis Autre sortie)."""
+    require(actor, FINANCE)
+    member = Member.objects.select_for_update().get(pk=member_id)
+    if not member.active:
+        raise ValidationError("L'adhésion du membre doit être en cours.")
+    reason = (reason or "").strip()
+    decision_reference = (decision_reference or "").strip()
+    if not reason or not decision_reference:
+        raise ValidationError("Motif et référence de décision obligatoires.")
+    if source_entry_id:
+        orig = LedgerEntry.objects.select_for_update().get(pk=source_entry_id)
+        if orig.direction != "out" or orig.category != "other_out" or orig.payment_id or LedgerEntry.objects.filter(reverses=orig).exists():
+            raise ValidationError("Cette écriture ne peut pas être reclassée en prêt / dette.")
+        open_year(orig.date)
+        day = orig.date
+        amount = orig.amount
+        LedgerEntry.objects.create(
+            date=day,
+            direction="in",
+            category="reversal",
+            amount=amount,
+            label=f"Reclassement en dossier dette/prêt : {orig.label}"[:250],
+            reverses=orig,
+            recorded_by=actor,
+        )
+        loan = Loan.objects.create(
+            member=member,
+            requested=amount,
+            approved_amount=amount,
+            date=day,
+            reason=reason,
+            decision_reference=decision_reference,
+            state="paid",
+        )
+        LoanInstallment.objects.create(loan=loan, deadline=add_months(day, 3), amount=amount)
+        entry = LedgerEntry.objects.create(
+            date=day,
+            direction="out",
+            category="loan_out",
+            amount=amount,
+            label=f"Prêt / dette – {member} ({reason[:120]})"[:250],
+            member=member,
+            loan=loan,
+            recorded_by=actor,
+        )
+        audit(actor, "loan.attached_from_entry", loan, entry=entry.pk, source_entry=orig.pk)
+    else:
+        if not amount or amount <= ZERO:
+            raise ValidationError("Montant strictement positif requis.")
+        open_year(day)
+        p = Policy.objects.select_for_update().get(pk=policy_for(day.year).pk)
+        if balance() - amount < p.reserve_floor:
+            raise ValidationError("Fonds disponibles insuffisants selon le seuil de réserve.")
+        loan = Loan.objects.create(
+            member=member,
+            requested=amount,
+            approved_amount=amount,
+            date=day,
+            reason=reason,
+            decision_reference=decision_reference,
+            state="paid",
+        )
+        LoanInstallment.objects.create(loan=loan, deadline=add_months(day, 3), amount=amount)
+        entry = LedgerEntry.objects.create(
+            date=day,
+            direction="out",
+            category="loan_out",
+            amount=amount,
+            label=f"Prêt / dette accordé – {member}"[:250],
+            member=member,
+            loan=loan,
+            recorded_by=actor,
+        )
+        audit(actor, "loan.direct_recorded", loan, entry=entry.pk)
+    if attach_payment_id:
+        pending_payment = Payment.objects.select_for_update().filter(
+            pk=attach_payment_id, member=member, purpose="loan", state="pending", loan__isnull=True
+        ).first()
+        if pending_payment:
+            pending_payment.loan = loan
+            pending_payment.save(update_fields=["loan"])
+    notify(member, f"loan-{loan.pk}-opened", f"Un dossier de prêt / dette de {loan.approved_amount} € est suivi dans votre espace. Vous pouvez y déclarer vos remboursements.")
+    return loan
 
 def approve_status(pk,actor):
     # Point d'entrée conservé ; le service exige désormais un vote nominatif complet.

@@ -9,7 +9,8 @@ from .models import Member,Mandate,Policy,StatusChange,Payment,Notification
 from .permissions import roles
 from .services import generate_dues,validate_payment,total_due,aid_wait
 from .status_workflow import (submit_status_change,history_state,status_summary,board_voters,open_status_vote,
-    cast_status_vote,decide_status,record_vote_absence,record_contribution_reminder,arrears_reasons,ballot_summary)
+    cast_status_vote,decide_status,record_vote_absence,record_contribution_reminder,arrears_reasons,ballot_summary,
+    arrears_watch,apply_automatic_arrears_switches)
 
 D=Decimal
 
@@ -244,3 +245,41 @@ class StatusWorkflowTests(TestCase):
         self.assertTrue(ballot_summary(change)["complete"])
         self.assertTrue(ballot_summary(change)["majority"])
         decide_status(change.pk,self.president.user,True,"PV")
+
+    def test_automatic_switch_to_volunteer_on_15th_of_4th_unpaid_month(self):
+        from django.core.management import call_command
+        # Régler janvier à mai 2026 pour subject : il reste juin, juillet, août, septembre (4e mois impayé = septembre)
+        first_five=sum((d.outstanding for d in self.subject.dues.filter(period__lte=date(2026,5,1))),D("0"))
+        p=Payment.objects.create(member=self.subject,amount=first_five,date=date(2026,5,15),method="transfer")
+        validate_payment(p.pk,self.treasurer.user)
+
+        # Le 14 septembre 2026 (veille du 15 du 4e mois impayé) : aucune bascule
+        self.assertFalse(arrears_watch(self.subject,date(2026,9,14))["due_now"])
+        switched_early=apply_automatic_arrears_switches(today=date(2026,9,14))
+        self.assertFalse(any(c.member_id==self.subject.pk for c in switched_early))
+        self.subject.refresh_from_db()
+        self.assertEqual(self.subject.kind,"active")
+
+        # Le 15 septembre 2026 : subject et treasurer (tout impayé depuis janv.) basculent automatiquement,
+        # les dettes jusqu'à la bascule sont conservées, les mois futurs impayés sont supprimés, et le mandat treasurer est terminé.
+        switched=apply_automatic_arrears_switches(today=date(2026,9,15))
+        self.assertTrue(any(c.member_id==self.subject.pk for c in switched))
+        self.subject.refresh_from_db()
+        self.assertEqual(self.subject.kind,"volunteer")
+        self.assertEqual(self.subject.status_since,date(2026,9,15))
+        self.assertTrue(history_state(self.subject)["valid"])
+        self.assertFalse(self.subject.dues.filter(kind="monthly",period__gt=date(2026,9,1)).exists())
+        self.assertEqual(self.subject.dues.filter(kind="monthly").count(),9)
+        self.assertEqual(total_due(self.subject,date(2026,9,15)),D("80.00"))
+        auto_change=self.subject.changes.get(origin="auto_arrears")
+        self.assertEqual(auto_change.decision,"approved")
+        self.assertTrue(Notification.objects.filter(member=self.subject,key=f"status-{auto_change.pk}-auto-arrears").exists())
+
+        # Le 15 du 4e mois pour treasurer résilie son mandat de trésorier
+        self.treasurer.refresh_from_db()
+        self.assertEqual(self.treasurer.kind,"volunteer")
+        self.assertEqual(Mandate.objects.get(member=self.treasurer,role="treasurer").terminated_on,date(2026,4,15))
+
+        # Idempotence : un second appel de la commande ne crée aucune bascule en double
+        call_command("appliquer_bascules_impayes","--date","2026-09-15")
+        self.assertEqual(self.subject.changes.filter(origin="auto_arrears").count(),1)
