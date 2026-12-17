@@ -220,4 +220,25 @@ document.addEventListener("DOMContentLoaded", () => {
       });
     }
   }
+
+  document.querySelectorAll('.form input[type="password"]').forEach((input) => {
+    if (input.parentElement && input.parentElement.classList.contains("pw-wrap")) return;
+    const wrap = document.createElement("div");
+    wrap.className = "pw-wrap";
+    input.parentNode.insertBefore(wrap, input);
+    wrap.appendChild(input);
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "pw-toggle";
+    btn.setAttribute("aria-pressed", "false");
+    btn.textContent = "Afficher";
+    btn.addEventListener("click", () => {
+      const hidden = input.type === "password";
+      input.type = hidden ? "text" : "password";
+      btn.setAttribute("aria-pressed", String(hidden));
+      btn.textContent = hidden ? "Masquer" : "Afficher";
+    });
+    wrap.appendChild(btn);
+  });
 });

@@ -835,3 +835,23 @@ class GestionTests(TestCase):
         self.assertEqual(auth_home.status_code,200)
         self.assertNotContains(auth_home,'<header class="site-header">')
         self.assertContains(auth_home,'class="app-sidebar"')
+
+    def test_login_password_copy_paste_whitespace_and_identifier_fallback(self):
+        self.m.phone="+33612345678"
+        self.m.save(update_fields=["phone"])
+        self.u.set_password("DemeyaTest2026!")
+        self.u.last_login=timezone.now()
+        self.u.save(update_fields=["password","last_login"])
+
+        # Whitespace/tab from copying a table cell should still log in cleanly
+        self.client.post(reverse("login"),{"username_0":"33","username_1":"06 12 34 56 78"})
+        paste_resp=self.client.post(reverse("login"),{"step":"password","identifier":"+33612345678","password":"  DemeyaTest2026!\t"})
+        self.assertRedirects(paste_resp,reverse("dashboard"))
+
+        # Even if session login_identifier was lost, hidden identifier keeps step 2 working
+        self.client.logout()
+        s=self.client.session
+        s.pop("login_identifier",None)
+        s.save()
+        fallback_resp=self.client.post(reverse("login"),{"step":"password","identifier":"+33612345678","password":"DemeyaTest2026!"})
+        self.assertRedirects(fallback_resp,reverse("dashboard"))

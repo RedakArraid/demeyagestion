@@ -1781,3 +1781,31 @@ footer a {
     display: flex;
   }
 }
+
+.pw-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.pw-wrap input {
+  padding-right: 84px;
+}
+
+.pw-toggle {
+  position: absolute;
+  right: 8px;
+  border: 1px solid #c3d5e8;
+  border-radius: 7px;
+  background: #f5f9fd;
+  color: var(--navy);
+  font: inherit;
+  font-size: .78rem;
+  font-weight: 700;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+
+.pw-toggle:hover {
+  background: #e6f0fb;
+}

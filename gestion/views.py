@@ -632,6 +632,13 @@ def _dispatch_whatsapp_otp(request, digits, member=None, *, first_login_notice=F
     return True
 
 
+def _authenticate_with_trim_fallback(request, identifier, raw_password):
+    user = authenticate(request, username=identifier, password=raw_password)
+    if user is None and raw_password and raw_password.strip() and raw_password != raw_password.strip():
+        user = authenticate(request, username=identifier, password=raw_password.strip())
+    return user
+
+
 @never_cache
 def login_view(request):
     if request.user.is_authenticated:
@@ -669,13 +676,13 @@ def login_view(request):
             )
 
         if request.POST.get("step") == "password":
-            identifier = request.session.get("login_identifier", "").strip()
+            identifier = (request.session.get("login_identifier") or request.POST.get("identifier") or "").strip()
             if not identifier:
                 messages.info(request, "Votre session a expiré. Veuillez ressaisir votre numéro de téléphone.")
                 return redirect("login")
             password_form = LoginPasswordForm(request.POST)
             if password_form.is_valid():
-                user = authenticate(request, username=identifier, password=password_form.cleaned_data["password"])
+                user = _authenticate_with_trim_fallback(request, identifier, password_form.cleaned_data["password"])
                 if user is not None and user.is_active:
                     auth_login(request, user)
                     target = _safe_next_url(request) or reverse("dashboard")

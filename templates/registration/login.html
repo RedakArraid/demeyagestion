@@ -7,6 +7,8 @@
   <form method="post" class="card form">
     {% csrf_token %}
     <input type="hidden" name="step" value="password">
+    <input type="hidden" name="identifier" value="{{ identifier }}">
+    <input type="text" name="username" value="{{ identifier }}" autocomplete="username" hidden aria-hidden="true" tabindex="-1">
     <input type="hidden" name="next" value="{{ next }}">
     {{ form.as_p }}
     <div class="actions">
