@@ -57,6 +57,28 @@
     </form>
   </div>
 
+  {% if unattached_loan_entries %}
+  <div class="card">
+    <h3>Prêt(s) ou dette(s) déjà comptabilisés à rattacher à un adhérent</h3>
+    <p class="muted">Ces sorties mentionnent un prêt ou une dette dans le journal mais ne sont pas encore liées à la fiche d'un membre. Rattachez-les en 1 clic sans modifier le solde de trésorerie :</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Date</th><th>Libellé dans le journal</th><th class="num-cell">Montant</th><th>Action</th></tr></thead>
+        <tbody>
+          {% for e in unattached_loan_entries %}
+          <tr>
+            <td>{{ e.date|date:"d/m/Y" }}</td>
+            <td>{{ e.label }}</td>
+            <td class="num-cell"><strong>{{ e.amount|floatformat:2 }} €</strong></td>
+            <td><a class="button small" href="{% url 'record_debt' %}?source={{ e.pk }}">Rattacher à un adhérent →</a></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {% endif %}
+
   {% if pending_payment_list %}
   <div class="card">
     <h3>Déclarations de paiement à valider ({{ pending_payments }})</h3>

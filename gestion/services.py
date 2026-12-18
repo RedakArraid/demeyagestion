@@ -8,7 +8,7 @@ from django.utils import timezone
 from .models import (Member, MemberType, Admission, Policy, StatusChange, Due, Payment,
     PublicDonation, Allocation, Aid, Loan, LoanInstallment, LedgerEntry, BankLine, Audit, Notification, FiscalClose, ZERO)
 from .permissions import can, FINANCE, ADMINISTRATION, PRESIDENT
-from .whatsapp import find_member_by_phone
+from .whatsapp import find_member_by_phone, queue_whatsapp_text, site_base_url
 
 AID_LIMITS = {"marriage":Decimal("100"),"birth":Decimal("50"),"death":Decimal("200"),
               "hardship":Decimal("150"),"emergency":Decimal("100")}
@@ -22,12 +22,38 @@ def audit(actor, action, obj, **details):
     return Audit.objects.create(actor=actor, action=action, object_type=obj._meta.label,
         object_id=str(obj.pk), details=details)
 
-def notify(member, key, message):
-    return Notification.objects.get_or_create(key=key, defaults={"member":member,"message":message})
+def notify(member, key, message, whatsapp=True):
+    notif, created = Notification.objects.get_or_create(key=key, defaults={"member":member,"message":message})
+    if created and whatsapp and member.active and member.phone:
+        queue_whatsapp_text(
+            member.phone,
+            f"Bonjour {member.first_name},\n{message}\nEspace DÈMÈYA : {site_base_url()}/espace/",
+        )
+    return notif, created
 
 def require(actor, permissions):
     if not can(actor, permissions):
         raise PermissionDenied
+
+def ensure_annual_policy(year):
+    """Crée automatiquement la politique annuelle en reconduisant la précédente si elle n'existe pas encore."""
+    existing = Policy.objects.filter(year=year).first()
+    if existing is not None:
+        return existing, False
+    prev = Policy.objects.filter(year__lt=year).order_by("-year").first()
+    defaults = {
+        "monthly": prev.monthly if prev else Decimal("20.00"),
+        "admission_fee": prev.admission_fee if prev else Decimal("15.00"),
+        "allocation_base": prev.allocation_base if prev else "dues",
+        "activity_share": prev.activity_share if prev else 70,
+        "annual_aid_cap": prev.annual_aid_cap if prev else Decimal("250.00"),
+        "reserve_floor": prev.reserve_floor if prev else ZERO,
+        "decision_reference": f"Reconduction statutaire {year}",
+    }
+    policy, created = Policy.objects.get_or_create(year=year, defaults=defaults)
+    if created:
+        audit(None, "policy.auto_opened", policy, year=year)
+    return policy, created
 
 def policy_for(year):
     try:
@@ -506,6 +532,11 @@ def approve_admission(pk, actor):
         generate_dues(m, m.joined.year)
     except ValidationError:
         pass
+    if m.phone:
+        queue_whatsapp_text(
+            m.phone,
+            f"Bonjour {m.first_name},\nBienvenue dans l'association DÈMÈYA ! Votre adhésion est validée.\nActivez votre espace membre avec votre numéro de téléphone sur : {site_base_url()}/connexion/",
+        )
     audit(actor, "admission.approved", a, reference=a.decision_reference)
     return m
 

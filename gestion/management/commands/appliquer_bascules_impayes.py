@@ -4,7 +4,7 @@ import time
 from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 from gestion.models import Due, FiscalClose, Member, Policy, ZERO
-from gestion.services import generate_dues, notify
+from gestion.services import ensure_annual_policy, generate_dues, notify
 from gestion.status_workflow import apply_automatic_arrears_switches
 
 
@@ -18,6 +18,9 @@ class Command(BaseCommand):
 
     def run_once(self, ref_date=None):
         today = ref_date or timezone.localdate()
+        ensure_annual_policy(today.year)
+        if today.month == 12:
+            ensure_annual_policy(today.year + 1)
         created_dues = 0
         if Policy.objects.filter(year=today.year).exists() and not FiscalClose.objects.filter(year=today.year).exists():
             for member in Member.objects.filter(active=True):

@@ -35,7 +35,7 @@ from .forms import (AdmissionForm, PaymentForm, AidForm, LoanForm, StatusForm, P
     LoginIdentifierForm, LoginPasswordForm, PhoneAuthenticationForm, WhatsAppOTPRequestForm, WhatsAppOTPVerifyForm)
 from .status_workflow import status_summary, submit_status_change
 from .reports import financial_pdf, activity_pdf, financial_data, make_pdf, money, budget_pdf
-from .whatsapp import find_member_by_phone, mask_phone, normalize_phone, send_whatsapp_text
+from .whatsapp import find_member_by_phone, mask_phone, normalize_phone, notify_officers_whatsapp, send_whatsapp_text, site_base_url
 
 def home(request):
     return render(request,"home.html",{"activities":Activity.objects.filter(published=True)[:6]})
@@ -66,7 +66,11 @@ def photo(request,pk):
 def admission(request):
     form=AdmissionForm(request.POST or None)
     if request.method=="POST" and form.is_valid():
-        form.save()
+        obj=form.save()
+        notify_officers_whatsapp(
+            {"secretary","president"},
+            f"[DÈMÈYA Adhésion] Nouvelle candidature reçue : {obj.first_name} {obj.last_name} ({obj.get_kind_display()}).\nÀ traiter sur : {site_base_url()}/gestion/gestion/admission/",
+        )
         return redirect("admission_done")
     return render(request,"form.html",{"title":"Nous rejoindre","form":form,"public":True,
         "intro":"Droit d'adhésion : 15 €. Membre actif : 20 €/mois ou 240 €/an. Membre bénévole : sans cotisation mensuelle. Votre demande sera examinée selon les procédures de l'association."})
@@ -120,6 +124,10 @@ def donate(request):
             obj,
             status_kind=obj.status_kind,
             method=obj.method,
+        )
+        notify_officers_whatsapp(
+            {"treasurer"},
+            f"[DÈMÈYA Trésorerie] Nouveau don public déclaré : {obj.first_name} {obj.last_name} — {obj.amount:.2f} €.\nVérifier sur : {site_base_url()}/espace/",
         )
         request.session["last_donation_summary"] = {
             "amount": f"{obj.amount:.2f}",
@@ -184,10 +192,16 @@ def dashboard(request):
             p.member_id: not any(l.outstanding > ZERO for l in p.member.loans.filter(state="paid"))
             for p in pending_payment_qs if p.purpose == "loan" and not p.loan_id
         }
+        unattached_loan_entries=list(
+            LedgerEntry.objects.filter(direction="out",category="other_out",payment__isnull=True,reversal__isnull=True)
+            .filter(Q(label__icontains="prêt")|Q(label__icontains="pret")|Q(label__icontains="dette"))
+            .order_by("-date")[:20]
+        )
         context.update(cash=balance(),finance_summary=financial_data(year),
             pending_payments=pending_payment_qs.count(),
             pending_payment_list=list(pending_payment_qs[:50]),
             members_needing_loan_setup=members_needing_loan_setup,
+            unattached_loan_entries=unattached_loan_entries,
             pending_public_donations=pending_donation_qs.count(),
             pending_donation_list=list(pending_donation_qs[:50]),
             pending_loans=Loan.objects.filter(state="pending").count(),
@@ -252,6 +266,10 @@ def member_action(request,kind):
             form.save_m2m()
         audit(request.user,"member."+kind,obj)
         if kind in ("payment","donation"):
+            notify_officers_whatsapp(
+                {"treasurer"},
+                f"[DÈMÈYA Trésorerie] Nouvelle déclaration de {member} : {obj.amount:.2f} € ({obj.get_purpose_display()}).\nValider en 1 clic sur : {site_base_url()}/espace/",
+            )
             messages.success(request,"Déclaration enregistrée, en attente de vérification par le trésorier. Aucun montant n’a encore été crédité.")
         else:
             messages.success(request,"Informations enregistrées. Les demandes sont soumises à validation.")
@@ -599,6 +617,12 @@ def record_debt_view(request):
     initial={}
     if request.GET.get("member","").isdigit():
         initial["member"]=int(request.GET["member"])
+    if request.GET.get("source","").isdigit():
+        src=LedgerEntry.objects.filter(pk=int(request.GET["source"]),direction="out",category="other_out",payment__isnull=True,reversal__isnull=True).first()
+        if src:
+            initial["accounting_mode"]="attach_existing"
+            initial["source_entry"]=src.pk
+            initial["reason"]=src.label
     attach_payment_id=int(request.GET["payment"]) if request.GET.get("payment","").isdigit() else None
     form=RecordDebtForm(request.POST or None,initial=initial)
     if request.method=="POST" and form.is_valid():

@@ -6,6 +6,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from django.conf import settings
+from django.db import transaction
+from django.db.models import Q
+from django.utils import timezone
 
 logger = logging.getLogger("gestion.whatsapp")
 
@@ -200,3 +203,55 @@ def send_whatsapp_text(phone, message):
     except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError) as exc:
         logger.warning("Échec d'envoi WhatsApp OpenWA vers +%s : %s", digits, exc)
         return False
+
+
+def site_base_url():
+    return (os.getenv("ASSOCIATION_SITE_URL") or "https://associationdemeya.com").strip().rstrip("/")
+
+
+def queue_whatsapp_text(phone, message):
+    """Planifie un envoi WhatsApp non bloquant après validation de la transaction."""
+    digits = normalize_phone(phone)
+    if not digits or not message:
+        return False
+    if os.getenv("WHATSAPP_NOTIFICATIONS_ENABLED", "1").strip().lower() in ("0", "false", "no"):
+        return False
+
+    def _deliver():
+        if (
+            not os.getenv("OPENWA_URL", "").strip()
+            and not settings.DEBUG
+            and getattr(send_whatsapp_text, "__module__", "") == __name__
+        ):
+            return
+        try:
+            send_whatsapp_text(digits, message)
+        except Exception as exc:
+            logger.warning("Erreur lors de la notification WhatsApp vers +%s : %s", digits, exc)
+
+    transaction.on_commit(_deliver)
+    return True
+
+
+def notify_officers_whatsapp(target_roles, message):
+    """Alerte sur WhatsApp les membres du bureau titulaires d'un mandat actif parmi target_roles."""
+    from .models import Mandate
+
+    today = timezone.localdate()
+    mandates = (
+        Mandate.objects.filter(
+            role__in=target_roles,
+            start__lte=today,
+            end__gte=today,
+            member__active=True,
+            member__user__is_active=True,
+        )
+        .filter(Q(terminated_on__isnull=True) | Q(terminated_on__gt=today))
+        .select_related("member")
+    )
+    seen = set()
+    for mandate in mandates:
+        digits = normalize_phone(mandate.member.phone)
+        if digits and digits not in seen:
+            seen.add(digits)
+            queue_whatsapp_text(digits, message)

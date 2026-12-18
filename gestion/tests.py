@@ -917,3 +917,66 @@ class GestionTests(TestCase):
         loan.refresh_from_db()
         self.assertEqual(loan.outstanding,ZERO)
         self.assertEqual(loan.state,"closed")
+
+    def test_annual_policy_auto_rollover_and_december_next_year_opening(self):
+        from django.core.management import call_command
+        from .services import ensure_annual_policy
+
+        Policy.objects.filter(year=self.year+1).delete()
+        dec_day=date(self.year,12,18)
+        call_command("appliquer_bascules_impayes","--date",str(dec_day))
+        next_policy=Policy.objects.get(year=self.year+1)
+        self.assertEqual(next_policy.monthly,self.policy.monthly)
+        self.assertEqual(next_policy.admission_fee,self.policy.admission_fee)
+        self.assertFalse(Due.objects.filter(period__year=self.year+1).exists())
+
+        _,created=ensure_annual_policy(self.year+1)
+        self.assertFalse(created)
+
+    def test_whatsapp_automatic_notifications_and_unattached_loan_banner(self):
+        from unittest.mock import patch
+        from .services import notify
+
+        self.m.phone="+33611111111"
+        self.m.save(update_fields=["phone"])
+        self.m2.phone="+33622222222"
+        self.m2.save(update_fields=["phone"])
+        Mandate.objects.create(member=self.m2,role="treasurer",start=date(self.year,1,1),end=date(self.year+1,12,31),reference="Mandat test")
+        Mandate.objects.create(member=self.m,role="president",start=date(self.year,1,1),end=date(self.year+1,12,31),reference="Mandat test")
+
+        unattached=LedgerEntry.objects.create(
+            date=self.today,direction="out",category="other_out",amount=D("500.00"),
+            label="Prêt Août 2026 (dossier prêt à ouvrir)",recorded_by=self.admin,
+        )
+        self.client.force_login(self.admin)
+        dash=self.client.get(reverse("dashboard"))
+        self.assertContains(dash,"Prêt(s) ou dette(s) déjà comptabilisés à rattacher")
+        self.assertContains(dash,f"{reverse('record_debt')}?source={unattached.pk}")
+        debt_prefill=self.client.get(f"{reverse('record_debt')}?source={unattached.pk}")
+        self.assertEqual(debt_prefill.status_code,200)
+        self.assertContains(debt_prefill,"Prêt Août 2026")
+
+        sent=[]
+        with patch("gestion.whatsapp.send_whatsapp_text",side_effect=lambda p,msg: sent.append((p,msg)) or True):
+            # Une candidature alerte le président / secrétaire sur WhatsApp
+            self.client.logout()
+            with self.captureOnCommitCallbacks(execute=True):
+                self.assertRedirects(self.client.post(reverse("admission"),{
+                    "first_name":"Nouvelle","last_name":"Recrue","email":"recrue@example.invalid","kind":"volunteer","consent":"on",
+                }),reverse("admission_done"))
+            self.assertTrue(any(p=="33611111111" and "Nouvelle candidature" in m for p,m in sent))
+
+            # Un paiement déclaré par le membre alerte le trésorier sur WhatsApp
+            self.client.force_login(self.u)
+            with self.captureOnCommitCallbacks(execute=True):
+                self.assertRedirects(self.client.post(reverse("member_action",args=["payment"]),{
+                    "purpose":"dues","amount":"20.00","date":str(self.today),"method":"transfer","reference":"WA-AUTO-1",
+                }),reverse("dashboard"))
+            self.assertTrue(any(p=="33622222222" and "WA-AUTO-1" not in m and "Nouvelle déclaration" in m for p,m in sent))
+
+            # La notification interne dédupliquée n'envoie le WhatsApp qu'une seule fois
+            before=len(sent)
+            with self.captureOnCommitCallbacks(execute=True):
+                notify(self.m,"wa-idempotent-key","Message test WhatsApp")
+                notify(self.m,"wa-idempotent-key","Message test WhatsApp")
+            self.assertEqual(sum(1 for p,m in sent[before:] if p=="33611111111" and "Message test WhatsApp" in m),1)
